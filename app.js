@@ -10145,8 +10145,9 @@ async function renderScreen() {
     }
     if (!fresh.length) { ev.target.textContent = "Nothing new to add"; return; }
     if (!confirm(`Add ${fresh.length} orderable strain${fresh.length === 1 ? "" : "s"} to your request cart?`)) return;
-    stockCartSave(stockCart().concat(fresh.map((a) => ({ type: "strain", id: a.id, label: a.label }))));
-    ev.target.textContent = `✓ Added ${fresh.length}`;
+    const added = stockCartAdd(fresh.map((a) => ({ type: "strain", id: a.id, label: a.label })));
+    ev.target.textContent = `✓ Added ${added}`;
+    if (added < fresh.length) alert(`Added ${added} of ${fresh.length}. ${STOCK_CART_FULL_MSG}`);
   });
 
   const q = document.getElementById("screen-q");
@@ -10405,10 +10406,8 @@ document.addEventListener("click", (e) => {
   if (!btn) return;
   const id = btn.dataset.id;
   const exists = stockCartHas("strain", id);
-  const next = exists
-    ? stockCart().filter((i) => !(i.type === "strain" && i.id === id))
-    : stockCart().concat({ type: "strain", id, label: btn.dataset.label });
-  stockCartSave(next);
+  if (exists) stockCartSave(stockCart().filter((i) => !(i.type === "strain" && i.id === id)));
+  else if (!stockCartAdd([{ type: "strain", id, label: btn.dataset.label }])) { alert(STOCK_CART_FULL_MSG); return; }
   btn.textContent = exists ? "Add" : "✓ Added";
   btn.classList.toggle("primary", exists);
 });
@@ -10483,10 +10482,24 @@ async function ensureStockCenter() {
 }
 
 const STOCK_CART_KEY = "dicty_stock_cart";
-const STOCK_ORDER_EMAIL = "matt.scaglione@duke.edu";
+const STOCK_CART_MAX = 12;                        // the DSC ordering app's per-order limit
+const STOCK_FEES = { strain: 30, plasmid: 15 };   // US$ per item, the DSC fee schedule
+const STOCK_CHECKOUT_KEY = "dicty_stock_checkout";
+const DSC_ORDERS_EMAIL = "dictystocks@northwestern.edu";
+const DSC_PAYMENT_INFO_URL = "https://dictycr.org/stockcenter/information/payment";
 function stockCart() { try { return JSON.parse(localStorage.getItem(STOCK_CART_KEY)) || []; } catch { return []; } }
 function stockCartSave(items) { try { localStorage.setItem(STOCK_CART_KEY, JSON.stringify(items)); } catch { /* ignore */ } }
 function stockCartHas(type, id) { return stockCart().some((i) => i.type === type && i.id === id); }
+// Add items, honoring the per-order limit. Returns how many were added (fewer
+// than asked once the cart fills up).
+function stockCartAdd(items) {
+  const c = stockCart();
+  const have = new Set(c.map((i) => `${i.type}:${i.id}`));
+  const fresh = items.filter((i) => !have.has(`${i.type}:${i.id}`)).slice(0, Math.max(0, STOCK_CART_MAX - c.length));
+  if (fresh.length) stockCartSave(c.concat(fresh));
+  return fresh.length;
+}
+const STOCK_CART_FULL_MSG = `Your cart is full: one order can hold up to ${STOCK_CART_MAX} strains and plasmids. Check out, then start a new order for the rest.`;
 
 function openStockCenter(updateRoute = true) {
   hideContentSections();
@@ -10510,7 +10523,7 @@ function renderStockCenterPage() {
         <div class="record-title">
           <p class="eyebrow">Dicty Stock Center</p>
           <h2>Order strains &amp; plasmids</h2>
-          <p>Browse the Dictyostelium strain and plasmid collections, add what you need to your cart, then check out to send the request to the Stock Center. Shipping goes on your own FedEx account.</p>
+          <p>Browse the <em>Dictyostelium</em> strain and plasmid collections, add up to ${STOCK_CART_MAX} items to your cart, and check out. Orders go straight to the Dicty Stock Center's order system, the same one behind <a class="text-link" href="https://dictycr.org/stockcenter" target="_blank" rel="noopener">dictycr.org/stockcenter</a>. Stock status is live.</p>
         </div>
       </header>
       <div class="record-body">
@@ -10548,9 +10561,8 @@ function stockItemHTML(kind, it) {
   const sub = kind === "strains"
     ? [it.summary, it.genotype].filter(Boolean).join(" · ")
     : [it.description, it.depositor ? "Deposited by " + it.depositor : ""].filter(Boolean).join(" · ");
-  const tags = kind === "strains"
-    ? `<span class="stock-item-id">${escapeHtml(it.id)}</span>${it.in_stock ? `<span class="stock-badge">In&nbsp;stock</span>` : ""}`
-    : `<span class="stock-item-id">${escapeHtml(it.id)}</span>`;
+  // The badge starts from the bundled catalog and is corrected by live status.
+  const tags = `<span class="stock-item-id">${escapeHtml(it.id)}</span><span class="stock-badge" data-stock-badge${it.in_stock ? "" : " hidden"}>In&nbsp;stock</span>`;
   const inCart = stockCartHas(type, it.id);
   const syn = Array.isArray(it.names) ? it.names.join(", ")
     : String(it.names || "").replace(/[[\]']/g, "").trim();
@@ -10570,19 +10582,212 @@ function stockItemHTML(kind, it) {
     </div>`;
 }
 
-function stockOrderFormHTML() {
+// ---- Checkout ----
+// A port of the Dicty Stock Center ordering app (dictyBase/frontendx,
+// apps/stock-center and packages/ui-dsc; BSD-2-Clause, Copyright (c) dictyBase):
+// the same steps, fields, rules and order data, so an order placed here is
+// identical to one placed on dictycr.org. /api/stock-order relays it.
+const STOCK_ADDRESS_FIELDS = [
+  ["firstName", "First name", true], ["lastName", "Last name", true],
+  ["email", "Email", true], ["organization", "Organization", true],
+  ["lab", "Lab/Group", false], ["phone", "Phone number", false],
+  ["address1", "Address line 1", true], ["address2", "Address line 2", false],
+  ["city", "City", true], ["state", "State/Province", true],
+  ["country", "Country", true], ["zip", "Postal code", false],
+];
+const STOCK_COURIERS = ["DHL", "FedEx", "UPS"];
+const STOCK_PAYMENTS = [["purchaseOrder", "Purchase Order (PO)"], ["credit", "Credit Card"], ["wire", "Wire Transfer"], ["waiver", "Waiver Requested"]];
+const STOCK_STEPS = ["Cart", "Shipping", "Payment", "Review"];
+let stockCountries = null;            // loaded on first checkout (assets/dsc_countries.json)
+
+function stockCheckoutState() {
+  let st = null;
+  try { st = JSON.parse(sessionStorage.getItem(STOCK_CHECKOUT_KEY)); } catch { /* ignore */ }
+  if (!st || typeof st !== "object") st = {};
+  return { step: Number(st.step) || 0, form: { shippingAccount: "DHL", paymentMethod: "purchaseOrder", ...(st.form || {}) } };
+}
+function stockCheckoutSave(st) { try { sessionStorage.setItem(STOCK_CHECKOUT_KEY, JSON.stringify(st)); } catch { /* ignore */ } }
+function stockPayerKey(name) { return "payer" + name[0].toUpperCase() + name.slice(1); }
+function stockMoney(n) { return "$" + n.toFixed(2); }
+function stockCartTotal(c) { return c.reduce((s, i) => s + (STOCK_FEES[i.type] || 0), 0); }
+
+// Field rules from the ordering app (orderValidation.ts and the page schemas).
+function stockValidate(step, f) {
+  const errors = {};
+  const v = (k) => String(f[k] || "").trim();
+  const address = (payer) => {
+    for (const [name, label, required] of STOCK_ADDRESS_FIELDS) {
+      const k = payer ? stockPayerKey(name) : name;
+      if (required && !v(k)) errors[k] = `${label} is required`;
+      else if (v(k).length > 70) errors[k] = `${label} may contain 70 characters at most`;
+    }
+    const ek = payer ? "payerEmail" : "email";
+    if (v(ek) && !errors[ek] && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v(ek))) errors[ek] = "Email is invalid";
+  };
+  if (step === 1 || step === 3) {
+    address(false);
+    if (![...STOCK_COURIERS, "prepaid"].includes(v("shippingAccount"))) errors.shippingAccount = "Choose a shipping account";
+    if (v("shippingAccount") !== "prepaid" && !v("shippingAccountNumber")) errors.shippingAccountNumber = "Shipping account number is required";
+    if (v("additionalInformation").length > 500) errors.additionalInformation = "May contain 500 characters at most";
+  }
+  if (step === 2 || step === 3) {
+    address(true);
+    if (!STOCK_PAYMENTS.some(([k]) => k === v("paymentMethod"))) errors.paymentMethod = "Choose a payment method";
+    if (v("paymentMethod") === "purchaseOrder" && !v("purchaseOrderNum")) errors.purchaseOrderNum = "Purchase order number is required";
+  }
+  return errors;
+}
+
+function stockProgressHTML(step) {
+  return `<ol class="wizard-progress" aria-hidden="true">${STOCK_STEPS.map((s, i) =>
+    `<li class="${i === step ? "active" : i < step ? "done" : ""}"><span>${i + 1}</span> ${s}</li>`).join("")}</ol>`;
+}
+
+function stockFieldHTML(key, label, required, f, errors, type = "text") {
+  const err = errors[key];
+  const val = escapeHtml(String(f[key] || ""));
+  const id = `stock-f-${key}`;
+  const input = key.endsWith("ountry") || key === "country"
+    ? `<select id="${id}" data-stock-field="${key}"><option value="">Choose a country…</option>${(stockCountries || []).map((c) =>
+        `<option${c === f[key] ? " selected" : ""}>${escapeHtml(c)}</option>`).join("")}</select>`
+    : `<input type="${type}" id="${id}" data-stock-field="${key}" value="${val}" maxlength="70"${type === "email" ? ' autocomplete="email"' : ""}>`;
+  return `<div class="form-field${err ? " field-error" : ""}"><label for="${id}">${escapeHtml(label)}${required ? ' <span class="required">*</span>' : ""}</label>${input}${err ? `<small class="field-msg">${escapeHtml(err)}</small>` : ""}</div>`;
+}
+
+function stockAddressHTML(payer, f, errors) {
+  return `<div class="stock-form-grid">${STOCK_ADDRESS_FIELDS.map(([name, label, required]) => {
+    const key = payer ? stockPayerKey(name) : name;
+    return stockFieldHTML(key, label, required, f, errors, name === "email" ? "email" : name === "phone" ? "tel" : "text");
+  }).join("")}</div>`;
+}
+
+function stockCartStepHTML(c) {
+  if (!c.length) {
+    return `<p class="notice muted" style="margin-top:8px">Your cart is empty. <button type="button" class="text-link" data-stock-back>Browse the catalog →</button></p>`;
+  }
   return `
-    <form class="annotation-form" id="stock-order-form" novalidate style="margin-top:16px">
-      <h4 style="margin:0 0 4px">Send this request</h4>
-      <p class="wizard-help">Emails your request to the Stock Center. We ship on <strong>your</strong> FedEx account — enter the account number so shipping bills to you, or <a class="text-link" href="https://www.fedex.com/en-us/shipping/create-shipment.html" target="_blank" rel="noopener">prepare a prepaid label at FedEx</a> and email it to us.</p>
-      <div class="form-field"><label for="stock-name">Your name <span class="required">*</span></label><input type="text" id="stock-name" name="name" required></div>
-      <div class="form-field"><label for="stock-email">Email <span class="required">*</span></label><input type="email" id="stock-email" name="email" required></div>
-      <div class="form-field"><label for="stock-inst">Institution / lab</label><input type="text" id="stock-inst" name="institution"></div>
-      <div class="form-field"><label for="stock-addr">Shipping address <span class="required">*</span></label><textarea id="stock-addr" name="address" rows="3" required></textarea></div>
-      <div class="form-field"><label for="stock-fedex">Your FedEx account number <span class="required">*</span></label><input type="text" id="stock-fedex" name="fedex" required placeholder="Shipping is billed to this account"></div>
-      <div class="form-actions"><button type="submit" class="button primary">Email my request</button></div>
-      <div id="stock-order-status" aria-live="polite"></div>
-    </form>`;
+    <ul class="list stock-cart-list">
+      ${c.map((i) => `<li><span><strong>${escapeHtml(i.label)}</strong> <span class="muted">(${i.type})</span></span>
+        <span class="stock-cart-fee">${stockMoney(STOCK_FEES[i.type] || 0)}
+        <button type="button" class="text-link" data-stock-remove data-type="${i.type}" data-id="${escapeHtml(i.id)}">remove</button></span></li>`).join("")}
+      <li class="stock-cart-total"><span><strong>Total</strong> <span class="muted">(${c.length} of ${STOCK_CART_MAX} items)</span></span><strong>${stockMoney(stockCartTotal(c))}</strong></li>
+    </ul>
+    <div class="wizard-nav">
+      <button type="button" class="text-link" data-stock-clear>Clear cart</button>
+      <button type="button" class="button primary" data-stock-step="1">Continue to shipping →</button>
+    </div>`;
+}
+
+function stockShippingHTML(f, errors) {
+  const prepaid = f.shippingAccount === "prepaid";
+  return `
+    <fieldset class="wizard-step"><legend>Shipping address</legend>${stockAddressHTML(false, f, errors)}</fieldset>
+    <fieldset class="wizard-step" style="margin-top:14px"><legend>Shipping method</legend>
+      <div class="stock-radios${errors.shippingAccount ? " field-error" : ""}" role="radiogroup" aria-label="Shipping account">
+        ${STOCK_COURIERS.map((c) => `<label><input type="radio" name="stock-courier" data-stock-field="shippingAccount" value="${c}"${f.shippingAccount === c ? " checked" : ""}> ${c}</label>`).join("")}
+        <label><input type="radio" name="stock-courier" data-stock-field="shippingAccount" value="prepaid"${prepaid ? " checked" : ""}> Send prepaid shipping label</label>
+      </div>
+      ${prepaid
+        ? `<p class="stock-infobox">If using a prepaid shipping label, please send it as soon as possible to <a class="text-link" href="mailto:${DSC_ORDERS_EMAIL}">${DSC_ORDERS_EMAIL}</a>.</p>`
+        : stockFieldHTML("shippingAccountNumber", "Shipping account number", true, f, errors)}
+      <p class="wizard-help" style="margin:6px 0 0"><em>Note: credit card is not allowed for shipment.</em></p>
+    </fieldset>
+    <fieldset class="wizard-step" style="margin-top:14px"><legend>Additional information</legend>
+      <div class="form-field${errors.additionalInformation ? " field-error" : ""}"><label for="stock-f-additionalInformation">Comments</label>
+        <textarea id="stock-f-additionalInformation" data-stock-field="additionalInformation" rows="4" maxlength="500">${escapeHtml(String(f.additionalInformation || ""))}</textarea>
+        ${errors.additionalInformation ? `<small class="field-msg">${escapeHtml(errors.additionalInformation)}</small>` : ""}</div>
+    </fieldset>
+    <div class="wizard-nav">
+      <button type="button" class="text-link" data-stock-step="0">← Back to cart</button>
+      <button type="button" class="button primary" data-stock-step="2">Continue to payment →</button>
+    </div>`;
+}
+
+function stockPaymentHTML(f, errors) {
+  const pm = f.paymentMethod;
+  return `
+    <label class="stock-check"><input type="checkbox" data-stock-same-address> Use shipping address</label>
+    <fieldset class="wizard-step" style="margin-top:8px"><legend>Payer</legend>${stockAddressHTML(true, f, errors)}</fieldset>
+    <fieldset class="wizard-step" style="margin-top:14px"><legend>Payment method</legend>
+      <div class="stock-radios${errors.paymentMethod ? " field-error" : ""}" role="radiogroup" aria-label="Payment method">
+        ${STOCK_PAYMENTS.map(([k, label]) => `<label><input type="radio" name="stock-payment" data-stock-field="paymentMethod" value="${k}"${pm === k ? " checked" : ""}> ${label}</label>`).join("")}
+      </div>
+      ${pm === "purchaseOrder" ? stockFieldHTML("purchaseOrderNum", "Purchase order number", true, f, errors) : ""}
+      ${pm === "waiver" ? `<p class="stock-infobox">Please email <a class="text-link" href="mailto:${DSC_ORDERS_EMAIL}">${DSC_ORDERS_EMAIL}</a> describing why you need a waiver.</p>` : ""}
+      <div class="stock-infobox">
+        <p><strong>Credit card:</strong> secure payment when billed. Incurs a <strong>3.5% service fee</strong>.</p>
+        <p><strong>Wire transfer:</strong> Northwestern bank information will be emailed.</p>
+        <p><strong>PO:</strong> add the PO number if available, or send it as soon as possible to <a class="text-link" href="mailto:${DSC_ORDERS_EMAIL}">${DSC_ORDERS_EMAIL}</a>.</p>
+        <p><a class="text-link" href="${DSC_PAYMENT_INFO_URL}" target="_blank" rel="noopener">Payment information →</a></p>
+      </div>
+    </fieldset>
+    <div class="wizard-nav">
+      <button type="button" class="text-link" data-stock-step="1">← Back to shipping</button>
+      <button type="button" class="button primary" data-stock-step="3">Review order →</button>
+    </div>`;
+}
+
+function stockReviewHTML(f, c, live) {
+  const addr = (payer) => {
+    const g = (n) => escapeHtml(String(f[payer ? stockPayerKey(n) : n] || ""));
+    return [`${g("firstName")} ${g("lastName")}`, g("email"), g("phone"), [g("organization"), g("lab")].filter(Boolean).join(", "),
+      g("address1"), g("address2"), [g("city"), g("state"), g("zip")].filter(Boolean).join(", "), g("country")].filter((x) => x.trim()).join("<br>");
+  };
+  const courier = f.shippingAccount === "prepaid" ? "Prepaid shipping label (email it to the Stock Center)"
+    : `${escapeHtml(f.shippingAccount)} · account ${escapeHtml(String(f.shippingAccountNumber || ""))}`;
+  const payment = (STOCK_PAYMENTS.find(([k]) => k === f.paymentMethod) || [, ""])[1]
+    + (f.paymentMethod === "purchaseOrder" ? ` · PO ${escapeHtml(String(f.purchaseOrderNum || ""))}` : "");
+  const gone = c.filter((i) => live[i.id] === false);
+  return `
+    <div class="stock-review-grid">
+      <div><h4>Ship to</h4><p>${addr(false)}</p><p class="muted">${courier}</p></div>
+      <div><h4>Payer</h4><p>${addr(true)}</p><p class="muted">${escapeHtml(payment)}</p></div>
+    </div>
+    ${f.additionalInformation ? `<h4>Comments</h4><p style="white-space:pre-wrap">${escapeHtml(String(f.additionalInformation))}</p>` : ""}
+    <h4>Items</h4>
+    <ul class="list stock-cart-list">
+      ${c.map((i) => `<li><span><strong>${escapeHtml(i.label)}</strong> <span class="muted">(${i.type})</span>${live[i.id] === false ? ' <span class="stock-badge out">Out of stock</span>' : ""}</span><span class="stock-cart-fee">${stockMoney(STOCK_FEES[i.type] || 0)}</span></li>`).join("")}
+      <li class="stock-cart-total"><span><strong>Total</strong>${f.paymentMethod === "credit" ? ' <span class="muted">(plus the 3.5% card fee)</span>' : ""}</span><strong>${stockMoney(stockCartTotal(c))}</strong></li>
+    </ul>
+    ${gone.length ? `<p class="notice" style="color:var(--red,#c0392b)">${gone.length === 1 ? "One item is" : `${gone.length} items are`} no longer in stock. Go back to the cart and remove ${gone.length === 1 ? "it" : "them"} to place the order.</p>` : ""}
+    <input type="text" name="website" data-stock-honeypot tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px">
+    <div data-stock-submit-status aria-live="polite"></div>
+    <div class="wizard-nav">
+      <button type="button" class="text-link" data-stock-step="2">← Back to payment</button>
+      <button type="button" class="button primary" data-stock-submit${gone.length ? " disabled" : ""}>Submit order</button>
+    </div>
+    <p class="wizard-help" style="margin-top:12px">Orders go to the Dicty Stock Center order system. Checkout adapted from the Stock Center's own ordering app by dictyBase.</p>`;
+}
+
+// Live in-stock flags from the DSC order system, keyed by id. {} if unreachable.
+async function stockLiveStatus(ids) {
+  const out = {};
+  const uniq = [...new Set(ids)];
+  for (let i = 0; i < uniq.length; i += 60) {
+    try {
+      const d = await (await fetch(`/api/stock-status?ids=${encodeURIComponent(uniq.slice(i, i + 60).join(","))}`)).json();
+      Object.assign(out, d.status || {});
+    } catch { /* leave unknown */ }
+  }
+  return out;
+}
+
+// Correct catalog badges from live status, and stop out-of-stock items being
+// added (the ordering app does the same). Items already in the cart stay removable.
+async function applyStockStatus(container) {
+  const btns = [...container.querySelectorAll("[data-stock-add]")];
+  if (!btns.length) return;
+  const live = await stockLiveStatus(btns.map((b) => b.dataset.id));
+  for (const b of btns) {
+    const v = live[b.dataset.id];
+    if (v !== true && v !== false) continue;
+    const badge = b.closest(".stock-item")?.querySelector("[data-stock-badge]");
+    if (badge) { badge.hidden = false; badge.textContent = v ? "In stock" : "Out of stock"; badge.classList.toggle("out", !v); }
+    if (!v && !stockCartHas(b.dataset.type, b.dataset.id)) {
+      b.disabled = true; b.textContent = "Out of stock"; b.classList.remove("primary");
+      b.title = "Not currently available from the Stock Center";
+    }
+  }
 }
 
 // Numbered pagination control shared by the Stock Center and the Advanced gene
@@ -10621,19 +10826,85 @@ function initStockCenter() {
     cartbar.hidden = !(n > 0 && checkoutView.hidden);
   };
 
+  // Checkout: Cart -> Shipping -> Payment -> Review, then a confirmation. Form
+  // values live in sessionStorage so Back/Next and reloads keep what was typed.
+  let checkoutErrors = {};
+  let checkoutLive = {};
   const renderCart = () => {
     const c = stockCart();
     const box = root.querySelector("[data-stock-cart]");
-    if (!c.length) {
-      box.innerHTML = `<p class="notice muted" style="margin-top:8px">Your cart is empty. <button type="button" class="text-link" data-stock-back>Browse the catalog →</button></p>`;
+    const st = stockCheckoutState();
+    if (!c.length && st.step < 4) st.step = 0;
+    const body = st.step === 1 ? stockShippingHTML(st.form, checkoutErrors)
+      : st.step === 2 ? stockPaymentHTML(st.form, checkoutErrors)
+      : st.step === 3 ? stockReviewHTML(st.form, c, checkoutLive)
+      : stockCartStepHTML(c);
+    box.innerHTML = (c.length ? stockProgressHTML(st.step) : "") + `<div class="annotation-form">${body}</div>`;
+    const firstErr = box.querySelector(".field-error input, .field-error select, .field-error textarea, .stock-radios.field-error input");
+    if (firstErr) firstErr.focus();
+  };
+  const goToStep = async (step) => {
+    const st = stockCheckoutState();
+    if (step > st.step) {                         // moving forward: validate the current step
+      checkoutErrors = st.step >= 1 ? stockValidate(st.step, st.form) : {};
+      if (Object.keys(checkoutErrors).length) { renderCart(); return; }
+    }
+    checkoutErrors = {};
+    if (step >= 1 && !stockCountries) {
+      try { stockCountries = (await (await fetch("/assets/dsc_countries.json")).json()).countries || []; } catch { stockCountries = []; }
+    }
+    if (step === 3) checkoutLive = await stockLiveStatus(stockCart().map((i) => i.id));
+    stockCheckoutSave({ ...st, step });
+    renderCart();
+    scrollToY(root.offsetTop - 60);
+  };
+  const submitOrder = async (btn) => {
+    const st = stockCheckoutState();
+    const statusEl = root.querySelector("[data-stock-submit-status]");
+    const c = stockCart();
+    btn.disabled = true; btn.textContent = "Submitting…";
+    let res, data;
+    try {
+      res = await fetch("/api/stock-order", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ form: st.form, items: c.map((i) => i.id), website: root.querySelector("[data-stock-honeypot]")?.value || "" }) });
+      data = await res.json();
+    } catch { data = { ok: false, error: "Could not reach the server. Your order was not placed; please try again." }; }
+    if (data.fields) {                             // server-side rule failed: back to that step
+      checkoutErrors = data.fields;
+      const k = Object.keys(data.fields)[0];
+      const step = k === "items" ? 0 : (k.startsWith("payer") || k === "paymentMethod" || k === "purchaseOrderNum") ? 2 : 1;
+      stockCheckoutSave({ ...st, step });
+      renderCart();
       return;
     }
+    if (!data.ok) {
+      btn.disabled = false; btn.textContent = "Submit order";
+      statusEl.innerHTML = `<p class="notice" style="color:var(--red,#c0392b)">${escapeHtml(data.error || "The order could not be placed.")}</p>`;
+      return;
+    }
+    const box = root.querySelector("[data-stock-cart]");
+    if (data.dryRun) {                             // test mode: nothing was sent; keep the cart
+      box.innerHTML = `
+        <div class="stock-infobox stock-testmode">
+          <h4 style="margin-top:0">Test mode: this order was NOT sent</h4>
+          <p>Everything passed validation. With live ordering switched on, this exact order would go to the Stock Center order system. Your cart and form are unchanged.</p>
+          <details><summary>Order data that would be sent</summary><pre>${escapeHtml(JSON.stringify(data.input, null, 2))}</pre></details>
+        </div>
+        <div class="wizard-nav"><button type="button" class="text-link" data-stock-step="3">← Back to review</button></div>`;
+      return;
+    }
+    const items = c;
+    stockCartSave([]);
+    stockCheckoutSave({ step: 0, form: {} });
+    updateCounts();
     box.innerHTML = `
-      <ul class="list stock-cart-list">
-        ${c.map((i) => `<li><span><strong>${escapeHtml(i.label)}</strong> <span class="muted">(${i.type})</span></span><button type="button" class="text-link" data-stock-remove data-type="${i.type}" data-id="${escapeHtml(i.id)}">remove</button></li>`).join("")}
-      </ul>
-      <button type="button" class="text-link" data-stock-clear>Clear cart</button>
-      ${stockOrderFormHTML()}`;
+      <div class="stock-infobox">
+        <h4 style="margin-top:0">Order submitted</h4>
+        <p>Thank you. Your order number is <strong>${escapeHtml(String(data.orderId))}</strong>. The Dicty Stock Center will email you at <strong>${escapeHtml(String(st.form.email || ""))}</strong> about your order. Questions: <a class="text-link" href="mailto:${DSC_ORDERS_EMAIL}">${DSC_ORDERS_EMAIL}</a>.</p>
+        <ul class="list stock-cart-list">${items.map((i) => `<li><span>${escapeHtml(i.label)}</span><span class="stock-cart-fee">${stockMoney(STOCK_FEES[i.type] || 0)}</span></li>`).join("")}
+          <li class="stock-cart-total"><span><strong>Total</strong></span><strong>${stockMoney(stockCartTotal(items))}</strong></li></ul>
+      </div>
+      <div class="wizard-nav"><button type="button" class="button" data-stock-back>Back to the catalog</button></div>`;
   };
 
   // GWDI insertion bank (~21.5k strains) isn't bundled — search it live via
@@ -10659,6 +10930,7 @@ function initStockCenter() {
         listEl.innerHTML = `
           <p style="font-size:.8125rem;color:var(--muted);margin:10px 0 6px">${rows.length}${rows.length >= 150 ? "+" : ""} GWDI strain${rows.length !== 1 ? "s" : ""} matching “${escapeHtml(q)}”${rows.length >= 150 ? " — showing the first 150, refine to narrow" : ""}</p>
           <div class="stock-list">${rows.map((it) => stockItemHTML("strains", it)).join("")}</div>`;
+        applyStockStatus(listEl);
       })
       .catch(() => {
         if (seq === gwdiSeq) listEl.innerHTML = `<p class="notice muted">GWDI search is temporarily unavailable — try again in a moment.</p>`;
@@ -10716,9 +10988,10 @@ function initStockCenter() {
       </div>
       <div class="stock-list">${visible.map((it) => stockItemHTML(active, it)).join("")}</div>
       ${pager}`;
+    applyStockStatus(listEl);
   };
 
-  const showCheckout = () => { browseView.hidden = true; checkoutView.hidden = false; renderCart(); updateCounts(); scrollToY(root.offsetTop - 60); };
+  const showCheckout = () => { browseView.hidden = true; checkoutView.hidden = false; updateCounts(); goToStep(stockCheckoutState().step); };
   const showBrowse = () => { checkoutView.hidden = true; browseView.hidden = false; renderList(); updateCounts(); };
   // Re-render whichever view is showing after a cart change.
   const refresh = () => { if (checkoutView.hidden) renderList(); else renderCart(); updateCounts(); };
@@ -10759,15 +11032,16 @@ function initStockCenter() {
     }
     if (add) {
       const exists = stockCartHas(add.dataset.type, add.dataset.id);
-      const c = stockCart();
-      const next = exists
-        ? c.filter((i) => !(i.type === add.dataset.type && i.id === add.dataset.id))
-        : c.concat({ type: add.dataset.type, id: add.dataset.id, label: add.dataset.label });
-      stockCartSave(next);
+      if (exists) stockCartSave(stockCart().filter((i) => !(i.type === add.dataset.type && i.id === add.dataset.id)));
+      else if (!stockCartAdd([{ type: add.dataset.type, id: add.dataset.id, label: add.dataset.label }])) { alert(STOCK_CART_FULL_MSG); return; }
       // Update just the clicked button — no full-list re-render (avoids a flash/scroll jump).
       add.textContent = exists ? "Add" : "✓ Added";
       add.classList.toggle("primary", exists);
       updateCounts();
+    } else if (e.target.closest("[data-stock-step]")) {
+      goToStep(Number(e.target.closest("[data-stock-step]").dataset.stockStep));
+    } else if (e.target.closest("[data-stock-submit]")) {
+      submitOrder(e.target.closest("[data-stock-submit]"));
     } else if (remove) {
       stockCartSave(stockCart().filter((i) => !(i.type === remove.dataset.type && i.id === remove.dataset.id)));
       refresh();
@@ -10795,27 +11069,39 @@ function initStockCenter() {
     }
   });
 
-  root.addEventListener("submit", (e) => {
-    if (e.target.id !== "stock-order-form") return;
-    e.preventDefault();
-    const f = e.target;
-    const status = f.querySelector("#stock-order-status");
-    const missing = [...f.querySelectorAll("[required]")].filter((el) => !el.value.trim());
-    if (missing.length) { missing[0].focus(); status.innerHTML = `<p class="notice" style="color:var(--red,#c0392b)">Please fill in the required fields.</p>`; return; }
-    const c = stockCart();
-    if (!c.length) { status.innerHTML = `<p class="notice">Your request is empty.</p>`; return; }
-    const d = new FormData(f);
-    const body = [
-      "Dicty Stock Center — order request", "",
-      `Requester: ${d.get("name")} <${d.get("email")}>`,
-      d.get("institution") ? `Institution: ${d.get("institution")}` : null,
-      "", "Ship to:", d.get("address"), "",
-      `FedEx account (bill shipping to recipient): ${d.get("fedex")}`, "",
-      `Items requested (${c.length}):`,
-      ...c.map((i) => `  - [${i.type}] ${i.label}`)
-    ].filter((x) => x !== null).join("\n");
-    window.location.href = `mailto:${STOCK_ORDER_EMAIL}?subject=${encodeURIComponent("Dicty Stock Center order — " + c.length + " item(s)")}&body=${encodeURIComponent(body)}`;
-    status.innerHTML = `<p class="notice">Your email client should have opened with the request. If not, email <a href="mailto:${STOCK_ORDER_EMAIL}">${STOCK_ORDER_EMAIL}</a> directly.</p>`;
+  // Keep every checkout field in the saved state as it's typed. Choices that
+  // change which fields show (courier, payment method) re-render the step.
+  const saveField = (el) => {
+    const st = stockCheckoutState();
+    st.form[el.dataset.stockField] = el.value;
+    stockCheckoutSave(st);
+    return st;
+  };
+  root.addEventListener("input", (e) => {
+    const el = e.target.closest("[data-stock-field]");
+    if (el && el.type !== "radio") saveField(el);
+  });
+  root.addEventListener("change", (e) => {
+    const el = e.target.closest("[data-stock-field]");
+    if (el && el.type === "radio") {
+      const st = saveField(el);
+      if (el.dataset.stockField === "shippingAccount") {
+        st.form.shippingAccountNumber = el.value === "prepaid" ? "" : (st.form.shippingAccountNumber || "");
+        stockCheckoutSave(st);
+      }
+      delete checkoutErrors[el.dataset.stockField];
+      renderCart();
+      return;
+    }
+    if (e.target.matches("[data-stock-same-address]") && e.target.checked) {
+      // "Use shipping address": copy the shipping contact into the payer fields.
+      const st = stockCheckoutState();
+      for (const [name] of STOCK_ADDRESS_FIELDS) st.form[stockPayerKey(name)] = st.form[name] || "";
+      stockCheckoutSave(st);
+      checkoutErrors = {};
+      renderCart();
+      root.querySelector("[data-stock-same-address]").checked = true;
+    }
   });
 
   searchEl.addEventListener("input", () => {

@@ -63,6 +63,11 @@ def post_json(path, payload):
             headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=20) as r:
             return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:      # keep the status and error body (4xx/5xx)
+        try:
+            return e.code, json.loads(e.read())
+        except Exception:
+            return e.code, None
     except Exception:
         return 0, None
 
@@ -159,6 +164,43 @@ def main():
     check("/api/enrichment maps single-copy AX2 ids, leaves a paralog-family id unmatched",
           st == 200 and "DD_AX2_00001375" in ((en or {}).get("unmatched") or [])
           and "DD_AX2_00002714" not in ((en or {}).get("unmatched") or []))
+
+    # Stock Center: live status relayed from the DSC order system, and the order
+    # relay. Orders here ALWAYS force dryRun, so this can never place a real one.
+    st, ss = get_json("/api/stock-status?ids=DBS0350956,DBP0000502")
+    sv = (ss or {}).get("status", {}) if isinstance(ss, dict) else {}
+    check("GET /api/stock-status returns a live flag per id (or 502 if the DSC is down)",
+          (st == 200 and set(sv) == {"DBS0350956", "DBP0000502"}
+           and all(v in (True, False, None) for v in sv.values())) or st == 502)
+    st, _ = get_json("/api/stock-status?ids=notanid")
+    check("/api/stock-status rejects malformed ids", st == 400)
+    order_form = {
+        "firstName": "Test", "lastName": "Order", "email": "test@example.org",
+        "organization": "Smoke Test U", "address1": "1 Test Way", "city": "Durham",
+        "state": "NC", "country": "United States", "shippingAccount": "FedEx",
+        "shippingAccountNumber": "123456789", "paymentMethod": "purchaseOrder",
+        "purchaseOrderNum": "PO-1", "payerFirstName": "Pay", "payerLastName": "Er",
+        "payerEmail": "payer@example.org", "payerOrganization": "Smoke Test U",
+        "payerAddress1": "1 Test Way", "payerCity": "Durham", "payerState": "NC",
+        "payerCountry": "United States"}
+    st, so = post_json("/api/stock-order", {"form": order_form, "items": ["DBS0350956", "DBP0000502"], "dryRun": True})
+    inp = (so or {}).get("input") or {}
+    check("/api/stock-order dry run builds the DSC createOrder input",
+          st == 200 and (so or {}).get("dryRun") is True and inp.get("status") == "IN_PREPARATION"
+          and inp.get("items") == ["DBS0350956", "DBP0000502"] and inp.get("consumer") == "test@example.org"
+          and inp.get("purchaser") == "test@example.org" and inp.get("payer") == "payer@example.org"
+          and inp.get("courier") == "FedEx" and (inp.get("consumer_info") or {}).get("first_address") == "1 Test Way")
+    st, so = post_json("/api/stock-order", {"form": {**order_form, "shippingAccount": "prepaid", "shippingAccountNumber": "",
+                                                       "paymentMethod": "wire", "purchaseOrderNum": ""},
+                                             "items": ["DBS0350956"], "dryRun": True})
+    inp = (so or {}).get("input") or {}
+    check("/api/stock-order fills the prepaid-label and non-PO defaults like the DSC app",
+          st == 200 and inp.get("courier_account") == "sending prepaid shipping label" and inp.get("purchase_order_num") == "N/A")
+    st, so = post_json("/api/stock-order", {"form": {**order_form, "email": "nope", "city": ""}, "items": ["DBS0350956"], "dryRun": True})
+    check("/api/stock-order rejects invalid fields with per-field messages",
+          st == 400 and set(((so or {}).get("fields") or {})) >= {"email", "city"})
+    st, so = post_json("/api/stock-order", {"form": order_form, "items": [f"DBS{n:07d}" for n in range(1, 14)], "dryRun": True})
+    check("/api/stock-order enforces the 12-item limit", st == 400 and "items" in ((so or {}).get("fields") or {}))
 
     # Batch annotator: one row per matched gene, only requested columns.
     st, b = post_json("/api/batch", {"genes": ["mhcA", "racE", "pten"],

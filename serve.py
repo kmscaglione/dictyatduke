@@ -30,6 +30,11 @@ except Exception:  # the site runs without the module
 # temporary escape hatch if a network-level TLS interceptor ever breaks
 # verification; do not leave it set.
 SSL_CTX = ssl.create_default_context()
+# python.org builds on macOS ship without a CA bundle, so every outbound call
+# fails verification in local dev. Fall back to the system bundle (verification
+# stays ON); Linux servers already have a default bundle and skip this.
+if not SSL_CTX.cert_store_stats().get("x509_ca") and os.path.exists("/etc/ssl/cert.pem"):
+    SSL_CTX.load_verify_locations(cafile="/etc/ssl/cert.pem")
 if os.environ.get("DICTY_INSECURE_TLS") == "1":
     SSL_CTX.check_hostname = False
     SSL_CTX.verify_mode = ssl.CERT_NONE
@@ -1085,6 +1090,136 @@ def _rate_limited(store, ip, limit, window):
         return True
     hits.append(now)
     return False
+
+# --- Dicty Stock Center ordering ---
+# Orders go to the DSC order system run by Siddhartha Basu (dictyBase
+# graphql-server). Our checkout ports its ordering app (dictyBase/frontendx,
+# apps/stock-center; BSD-2-Clause, Copyright (c) dictyBase): same fields, same
+# validation, same createOrder input, so an order placed here is identical to one
+# placed on dictycr.org/stockcenter. The API doesn't allow cross-origin browser
+# calls, so this server relays. Orders are only SENT when DSC_ORDER_LIVE=1;
+# otherwise /api/stock-order is a dry run that validates and returns the exact
+# input it would have sent.
+DSC_GRAPHQL_URL = os.environ.get("DSC_GRAPHQL_URL", "https://graphql.dictycr.org/graphql")
+DSC_ORDER_LIVE = os.environ.get("DSC_ORDER_LIVE") == "1"
+DSC_MAX_ITEMS = 12                       # the ordering app's cart limit
+DSC_ID_RE = re.compile(r"^DB[SP]\d{7}$")
+DSC_COURIERS = ("DHL", "FedEx", "UPS", "prepaid")
+DSC_PAYMENTS = ("purchaseOrder", "credit", "wire", "waiver")
+DSC_PREPAID_ACCOUNT = "sending prepaid shipping label"   # what the app sends for prepaid
+_DSC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_DSC_STATUS_CACHE = {}                   # stock id -> (expires, in_stock)
+_DSC_STATUS_TTL = 600
+_STOCK_STATUS_HITS = {}
+_STOCK_ORDER_HITS = {}
+_DSC_CREATE_ORDER = ("mutation CreateOrder($input: CreateOrderInput!) "
+                     "{ createOrder(input: $input) { id } }")
+
+
+def _dsc_graphql(query, variables=None, timeout=20):
+    body = json.dumps({"query": query, "variables": variables or {}}).encode()
+    req = urllib.request.Request(DSC_GRAPHQL_URL, data=body, headers={
+        "Content-Type": "application/json", "Accept": "application/json",
+        "User-Agent": "dictyBase/1.0 (Dicty Stock Center relay)"})
+    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
+        return json.loads(r.read().decode())
+
+
+def dsc_stock_status(ids):
+    """Live in-stock flag per DBS/DBP id from the DSC order system, cached 10 min.
+    One aliased query for all uncached ids. Value is None when the system doesn't
+    know the id."""
+    now, out, need = time.time(), {}, []
+    for i in ids:
+        hit = _DSC_STATUS_CACHE.get(i)
+        if hit and hit[0] > now:
+            out[i] = hit[1]
+        else:
+            need.append(i)
+    if need:
+        alias = lambda n, i: f"{'s' if i.startswith('DBS') else 'p'}{n}"
+        parts = [f'{alias(n, i)}: {"strain" if i.startswith("DBS") else "plasmid"}(id: "{i}") {{ in_stock }}'
+                 for n, i in enumerate(need)]
+        data = (_dsc_graphql("{ " + " ".join(parts) + " }") or {}).get("data") or {}
+        for n, i in enumerate(need):
+            rec = data.get(alias(n, i))
+            val = bool(rec.get("in_stock")) if isinstance(rec, dict) else None
+            out[i] = val
+            if val is not None:
+                _DSC_STATUS_CACHE[i] = (now + _DSC_STATUS_TTL, val)
+    return out
+
+
+def dsc_order_input(form, items):
+    """Validate a checkout (the ordering app's yup rules) and build the createOrder
+    input exactly as its submitOrder.ts does. Returns (input, errors), errors being
+    {field: message}; input is None when there are errors."""
+    form = form if isinstance(form, dict) else {}
+    val = lambda k: str(form.get(k) or "").strip()
+    errors = {}
+
+    def address(prefix):
+        key = lambda name: prefix + name[0].upper() + name[1:] if prefix else name
+        for name, label, required in (
+                ("firstName", "First name", True), ("lastName", "Last name", True),
+                ("email", "Email", True), ("organization", "Organization", True),
+                ("lab", "Lab/Group", False), ("address1", "Address", True),
+                ("address2", "Address line 2", False), ("city", "City", True),
+                ("state", "State/Province", True), ("zip", "Postal code", False),
+                ("country", "Country", True), ("phone", "Phone", False)):
+            k = key(name)
+            if required and not val(k):
+                errors[k] = f"{label} is required"
+            elif len(val(k)) > 70:
+                errors[k] = f"{label} may contain 70 characters at most"
+        if val(key("email")) and not _DSC_EMAIL_RE.match(val(key("email"))):
+            errors[key("email")] = "Email is invalid"
+        return {"first_name": val(key("firstName")), "last_name": val(key("lastName")),
+                "organization": val(key("organization")), "first_address": val(key("address1")),
+                "second_address": val(key("address2")), "city": val(key("city")),
+                "state": val(key("state")), "zipcode": val(key("zip")),
+                "country": val(key("country")), "phone": val(key("phone"))}
+
+    consumer_info = address("")
+    payer_info = address("payer")
+    courier = val("shippingAccount")
+    if courier not in DSC_COURIERS:
+        errors["shippingAccount"] = "Choose a shipping account"
+    account = DSC_PREPAID_ACCOUNT if courier == "prepaid" else val("shippingAccountNumber")
+    if not account:
+        errors["shippingAccountNumber"] = "Shipping account number is required"
+    elif len(account) > 70:
+        errors["shippingAccountNumber"] = "Shipping account number may contain 70 characters at most"
+    if len(val("additionalInformation")) > 500:
+        errors["additionalInformation"] = "May contain 500 characters at most"
+    payment = val("paymentMethod")
+    if payment not in DSC_PAYMENTS:
+        errors["paymentMethod"] = "Choose a payment method"
+    po = val("purchaseOrderNum") if payment == "purchaseOrder" else "N/A"
+    if not po:
+        errors["purchaseOrderNum"] = "Purchase order number is required"
+    elif len(po) > 70:
+        errors["purchaseOrderNum"] = "Purchase order number may contain 70 characters at most"
+
+    ids = []
+    for i in items if isinstance(items, list) else []:
+        i = str(i or "").strip().upper()
+        if DSC_ID_RE.match(i) and i not in ids:
+            ids.append(i)
+    if not ids:
+        errors["items"] = "Your cart is empty"
+    elif len(ids) > DSC_MAX_ITEMS:
+        errors["items"] = f"An order can hold at most {DSC_MAX_ITEMS} items"
+    if errors:
+        return None, errors
+    return {
+        "courier": courier, "courier_account": account,
+        "comments": val("additionalInformation"), "payment": payment,
+        "purchase_order_num": po, "status": "IN_PREPARATION",
+        "consumer": val("email"), "consumer_info": consumer_info,
+        "payer": val("payerEmail"), "payer_info": payer_info,
+        "purchaser": val("email"), "items": ids,
+    }, {}
 
 # --- Local BLAST against the bundled dictyostelid genomes ---
 BLAST_DB_DIR = pathlib.Path(ROOT) / "assets" / "genomes" / "blastdb"
@@ -3982,6 +4117,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self.path.startswith("/api/stock-gwdi"):
             self._handle_stock_gwdi()
             return
+        if self.path.startswith("/api/stock-status"):
+            self._handle_stock_status()
+            return
         if self.path.startswith("/api/recent-papers"):
             self._handle_recent_papers()
             return
@@ -4763,6 +4901,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     _BLAST_SEM.release()
         elif self.path == "/api/idmap":
             self._handle_idmap()
+        elif self.path == "/api/stock-order":
+            self._handle_stock_order()
         elif self.path == "/api/geneset-report":
             self._handle_geneset()
         elif self.path == "/api/align":
@@ -4914,6 +5054,67 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if len(out) >= 150:
                     break
         self.send_json(200, {"strains": out})
+
+    def _handle_stock_status(self):
+        """GET ?ids=DBS…,DBP… -> {status: {id: true|false|null}} live from the DSC
+        order system (cached). Up to 60 ids."""
+        if _rate_limited(_STOCK_STATUS_HITS, self.client_address[0], limit=300, window=60):
+            self.send_json(429, {"status": {}, "error": "rate limited"})
+            return
+        raw = (parse_qs(urlparse(self.path).query).get("ids") or [""])[0]
+        ids = []
+        for i in re.split(r"[\s,]+", raw.upper()):
+            if DSC_ID_RE.match(i) and i not in ids:
+                ids.append(i)
+        if not ids or len(ids) > 60:
+            self.send_json(400, {"status": {}, "error": "ids: 1 to 60 DBS/DBP ids"})
+            return
+        try:
+            self.send_json(200, {"status": dsc_stock_status(ids)})
+        except Exception as e:
+            self.send_json(502, {"status": {}, "error": "Stock status unavailable", "detail": str(e)[:200]})
+
+    def _handle_stock_order(self):
+        """POST {form, items} -> validate, then send createOrder to the DSC order
+        system (DSC_ORDER_LIVE=1) or return the input as a dry run."""
+        # Behind the Apache proxy every client is 127.0.0.1, so this is effectively
+        # a site-wide cap: generous for real ordering, tight enough to stop a flood.
+        if _rate_limited(_STOCK_ORDER_HITS, self.client_address[0], limit=20, window=600):
+            self.send_json(429, {"ok": False, "error": "Too many orders right now. Please try again in a few minutes."})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if length > 50000:
+                self.send_json(413, {"ok": False, "error": "Order too large"})
+                return
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            self.send_json(400, {"ok": False, "error": "Bad request"})
+            return
+        if str((body or {}).get("website") or "").strip():       # honeypot: bots fill it
+            self.send_json(200, {"ok": True, "dryRun": True})
+            return
+        order, errors = dsc_order_input(body.get("form"), body.get("items"))
+        if errors:
+            self.send_json(400, {"ok": False, "error": "Please fix the highlighted fields.", "fields": errors})
+            return
+        # A request can force a dry run ("dryRun": true): the smoke tests do, so
+        # running them against the live site can never place a real order.
+        if not DSC_ORDER_LIVE or body.get("dryRun") is True:
+            self.send_json(200, {"ok": True, "dryRun": True, "input": order})
+            return
+        try:
+            res = _dsc_graphql(_DSC_CREATE_ORDER, {"input": order}, timeout=30)
+        except Exception as e:
+            self.send_json(502, {"ok": False, "error": "The Stock Center order system could not be reached. Your order was not placed; please try again.", "detail": str(e)[:200]})
+            return
+        oid = (((res or {}).get("data") or {}).get("createOrder") or {}).get("id")
+        if not oid:
+            msg = "; ".join(str(e.get("message", "")) for e in (res or {}).get("errors") or [] if isinstance(e, dict))
+            self.send_json(502, {"ok": False, "error": "The Stock Center could not create the order. Your order was not placed.", "detail": msg[:300]})
+            return
+        print(f"[stock-order] created order {oid} ({len(order['items'])} items)", flush=True)
+        self.send_json(200, {"ok": True, "dryRun": False, "orderId": oid})
 
     def _send_proxy_bytes(self, status, ctype, body, cached=False):
         self.send_response(status)

@@ -10536,6 +10536,7 @@ function renderStockCenterPage() {
           <div class="stock-tabs" role="tablist">
             <button type="button" class="stock-tab active" data-stock-tab="strains" role="tab">Strains</button>
             <button type="button" class="stock-tab" data-stock-tab="plasmids" role="tab">Plasmids</button>
+            <button type="button" class="stock-tab" data-stock-tab="goldenbraid" role="tab">GoldenBraid plasmids</button>
             <button type="button" class="stock-tab" data-stock-tab="gwdi" role="tab">GWDI insertion bank</button>
           </div>
           <div class="form-field" style="margin:14px 0 0">
@@ -10950,7 +10951,10 @@ function initStockCenter() {
     const data = stockCenterData || { strains: [], plasmids: [] };
     const q = (searchEl.value || "").trim().toLowerCase();
     const strainsTab = active === "strains";
-    let items = strainsTab ? data.strains : data.plasmids;
+    // GoldenBraid plasmids are their own group, as on the Stock Center's ordering
+    // site; the Plasmids tab still lists every plasmid.
+    let items = strainsTab ? data.strains
+      : active === "goldenbraid" ? data.plasmids.filter((p) => p.goldenbraid) : data.plasmids;
     // Strains default to in-stock only (most aren't stocked). But a SEARCH should
     // find every matching strain — someone searching "racE" wants the strains that
     // carry a racE mutation whether or not they happen to be stocked — so the
@@ -10973,7 +10977,7 @@ function initStockCenter() {
       return re.test(hay.toLowerCase());
     };
     const shown = items.filter(match);
-    const baseLabel = (filterInStock ? "in-stock " : "") + (strainsTab ? "strains" : "plasmids");
+    const baseLabel = (filterInStock ? "in-stock " : "") + (strainsTab ? "strains" : active === "goldenbraid" ? "GoldenBraid plasmids" : "plasmids");
     const count = q ? `${shown.length} of ${items.length.toLocaleString()} ${baseLabel} matching “${escapeHtml(searchEl.value.trim())}”`
                     : `${items.length.toLocaleString()} ${baseLabel}`;
     const toggle = browsingStrains

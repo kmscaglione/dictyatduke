@@ -162,9 +162,37 @@ def fetch_plasmids(page=500):
     return out
 
 
+def fetch_goldenbraid_ids(page=500):
+    """Ids of the GoldenBraid plasmids (the API's plasmid_type filter). The Stock
+    Center's ordering app lists them as their own group, so the catalog tags them."""
+    ids, cursor = set(), 0
+    while True:
+        d = _post("{ listPlasmids(cursor:%d, limit:%d, filter:{plasmid_type: GOLDEN_BRAID}){ "
+                  "nextCursor plasmids{ id } } }" % (cursor, page))
+        if "errors" in d and not d.get("data"):
+            raise SystemExit("API error for GoldenBraid plasmids: %s" % d["errors"])
+        ls = d["data"]["listPlasmids"]
+        ids.update(p["id"] for p in ls["plasmids"])
+        if not ls.get("nextCursor") or not ls["plasmids"]:
+            break
+        cursor = ls["nextCursor"]
+        time.sleep(0.3)
+    print("  GoldenBraid plasmids: %d" % len(ids))
+    return ids
+
+
+def _tag_goldenbraid(plasmids, gb_ids):
+    for p in plasmids:
+        if p.get("id") in gb_ids:
+            p["goldenbraid"] = True
+        else:
+            p.pop("goldenbraid", None)
+
+
 def main():
     # mode: all (default) = everything; main/strains/plasmids = parts of
-    # stock_center.json; gwdi = stock_gwdi.json only.
+    # stock_center.json; goldenbraid = only re-tag the existing plasmids;
+    # gwdi = stock_gwdi.json only.
     mode = sys.argv[1] if len(sys.argv) > 1 else "all"
     print("Fetching from %s (mode: %s)" % (EP, mode))
     sc_path = os.path.join(ASSETS, "stock_center.json")
@@ -212,9 +240,14 @@ def main():
     if mode in ("all", "main", "plasmids"):
         merged = _preserve(fetch_plasmids(), existing.get("plasmids", []))
         plasmids = sorted(merged, key=lambda p: (p.get("name") or p.get("id") or "").lower())
+    if mode in ("all", "main", "plasmids", "goldenbraid"):
+        _tag_goldenbraid(plasmids, fetch_goldenbraid_ids())
 
-    if mode in ("all", "main", "strains", "plasmids"):
-        counts = {"strains": len(strains), "plasmids": len(plasmids)}
+    if mode in ("all", "main", "strains", "plasmids", "goldenbraid"):
+        # Start from the existing counts so a partial run keeps the others.
+        counts = dict(((existing.get("_meta") or {}).get("counts")) or {})
+        counts.update(strains=len(strains), plasmids=len(plasmids),
+                      goldenbraid=sum(1 for p in plasmids if p.get("goldenbraid")))
         if regular is not None:
             counts.update(regular=len(regular), bacterial=len(bacterial),
                           bacterial_ids=sorted({b["id"] for b in bacterial}))

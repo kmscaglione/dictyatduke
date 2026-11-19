@@ -1502,6 +1502,10 @@ def apply_stock_overrides():
     for key in ("strains", "plasmids"):
         by_id = {e["id"]: e for e in base.get(key, []) if isinstance(e, dict) and e.get("id")}
         for eid, entry in (ov.get(key) or {}).items():
+            # A curator's copy replaces the entry, but keep the build-time
+            # GoldenBraid tag (curators don't set it; the API's plasmid type does).
+            if by_id.get(eid, {}).get("goldenbraid") and "goldenbraid" not in entry:
+                entry = {**entry, "goldenbraid": True}
             by_id[eid] = entry
         for eid in (deleted.get(key) or []):
             by_id.pop(eid, None)

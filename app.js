@@ -10535,7 +10535,7 @@ function renderStockCenterPage() {
         <div data-stock-browse>
           <div class="stock-tabs" role="tablist">
             <button type="button" class="stock-tab active" data-stock-tab="strains" role="tab">Strains</button>
-            <button type="button" class="stock-tab" data-stock-tab="plasmids" role="tab">Plasmids</button>
+            <button type="button" class="stock-tab" data-stock-tab="plasmids" role="tab">Regular plasmids</button>
             <button type="button" class="stock-tab" data-stock-tab="goldenbraid" role="tab">GoldenBraid plasmids</button>
             <button type="button" class="stock-tab" data-stock-tab="gwdi" role="tab">GWDI insertion bank</button>
           </div>
@@ -10951,10 +10951,10 @@ function initStockCenter() {
     const data = stockCenterData || { strains: [], plasmids: [] };
     const q = (searchEl.value || "").trim().toLowerCase();
     const strainsTab = active === "strains";
-    // GoldenBraid plasmids are their own group, as on the Stock Center's ordering
-    // site; the Plasmids tab still lists every plasmid.
+    // Regular and GoldenBraid plasmids are separate groups, as on the Stock
+    // Center's ordering site.
     let items = strainsTab ? data.strains
-      : active === "goldenbraid" ? data.plasmids.filter((p) => p.goldenbraid) : data.plasmids;
+      : data.plasmids.filter((p) => !!p.goldenbraid === (active === "goldenbraid"));
     // Strains default to in-stock only (most aren't stocked). But a SEARCH should
     // find every matching strain — someone searching "racE" wants the strains that
     // carry a racE mutation whether or not they happen to be stocked — so the
@@ -10977,7 +10977,7 @@ function initStockCenter() {
       return re.test(hay.toLowerCase());
     };
     const shown = items.filter(match);
-    const baseLabel = (filterInStock ? "in-stock " : "") + (strainsTab ? "strains" : active === "goldenbraid" ? "GoldenBraid plasmids" : "plasmids");
+    const baseLabel = (filterInStock ? "in-stock " : "") + (strainsTab ? "strains" : active === "goldenbraid" ? "GoldenBraid plasmids" : "regular plasmids");
     const count = q ? `${shown.length} of ${items.length.toLocaleString()} ${baseLabel} matching “${escapeHtml(searchEl.value.trim())}”`
                     : `${items.length.toLocaleString()} ${baseLabel}`;
     const toggle = browsingStrains
@@ -11136,13 +11136,14 @@ function initStockCenter() {
   updateCounts();
   // Deep link: /stock-center?q=<term> lands on a pre-searched, orderable view
   // (used by the "Order this strain" links on gene and strain records). A DBP id
-  // means a plasmid, so switch to that tab first.
+  // means a plasmid, so switch to that tab first: GoldenBraid or regular.
   const preQ = (new URLSearchParams(location.search).get("q") || "").trim();
   ensureStockCenter().then(() => {
     if (preQ) {
       if (/^DBP\d+/i.test(preQ)) {
-        active = "plasmids";
-        root.querySelectorAll(".stock-tab").forEach((t) => t.classList.toggle("active", t.dataset.stockTab === "plasmids"));
+        const gb = ((stockCenterData || {}).plasmids || []).some((p) => p.goldenbraid && p.id.toUpperCase() === preQ.toUpperCase());
+        active = gb ? "goldenbraid" : "plasmids";
+        root.querySelectorAll(".stock-tab").forEach((t) => t.classList.toggle("active", t.dataset.stockTab === active));
       }
       searchEl.value = preQ;
     }

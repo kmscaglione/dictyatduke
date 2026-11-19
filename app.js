@@ -10759,6 +10759,10 @@ function stockReviewHTML(f, c, live) {
     <p class="wizard-help" style="margin-top:12px">Orders go to the Dicty Stock Center order system. Checkout adapted from the Stock Center's own ordering app by dictyBase.</p>`;
 }
 
+function stockHideOutToggle(hidden) {
+  return `<button type="button" class="text-link" data-stock-hideout>${hidden ? "Show out-of-stock items" : "Hide out-of-stock items"}</button>`;
+}
+
 // Live in-stock flags from the DSC order system, keyed by id. {} if unreachable.
 async function stockLiveStatus(ids) {
   const out = {};
@@ -10774,7 +10778,8 @@ async function stockLiveStatus(ids) {
 
 // Correct catalog badges from live status, and stop out-of-stock items being
 // added (the ordering app does the same). Items already in the cart stay removable.
-async function applyStockStatus(container) {
+// With hideOut, items the live status reports out of stock are hidden too.
+async function applyStockStatus(container, hideOut = false) {
   const btns = [...container.querySelectorAll("[data-stock-add]")];
   if (!btns.length) return;
   const live = await stockLiveStatus(btns.map((b) => b.dataset.id));
@@ -10786,6 +10791,7 @@ async function applyStockStatus(container) {
     if (!v && !stockCartHas(b.dataset.type, b.dataset.id)) {
       b.disabled = true; b.textContent = "Out of stock"; b.classList.remove("primary");
       b.title = "Not currently available from the Stock Center";
+      if (hideOut) b.closest(".stock-item").hidden = true;
     }
   }
 }
@@ -10809,6 +10815,7 @@ function initStockCenter() {
   if (!root) return;
   let active = "strains";
   let showAllStrains = false;   // strains default to in-stock only; toggle reveals all
+  let hideOutOfStock = false;   // searches, plasmids and GWDI default to everything; toggle hides out-of-stock
   const STOCK_PAGE = 25;        // items per page
   let page = 1;
   const listEl = root.querySelector("[data-stock-list]");
@@ -10927,10 +10934,11 @@ function initStockCenter() {
           listEl.innerHTML = `<p class="notice muted">No GWDI strains found for “${escapeHtml(q)}”. Try a gene symbol (e.g. smp3, mybB).</p>`;
           return;
         }
+        // GWDI data lists every strain as in stock, so hiding relies on live status.
         listEl.innerHTML = `
-          <p style="font-size:.8125rem;color:var(--muted);margin:10px 0 6px">${rows.length}${rows.length >= 150 ? "+" : ""} GWDI strain${rows.length !== 1 ? "s" : ""} matching “${escapeHtml(q)}”${rows.length >= 150 ? " — showing the first 150, refine to narrow" : ""}</p>
+          <div class="stock-listhead"><p>${rows.length}${rows.length >= 150 ? "+" : ""} GWDI strain${rows.length !== 1 ? "s" : ""} matching “${escapeHtml(q)}”${rows.length >= 150 ? ", showing the first 150; refine to narrow" : ""}</p>${stockHideOutToggle(hideOutOfStock)}</div>
           <div class="stock-list">${rows.map((it) => stockItemHTML("strains", it)).join("")}</div>`;
-        applyStockStatus(listEl);
+        applyStockStatus(listEl, hideOutOfStock);
       })
       .catch(() => {
         if (seq === gwdiSeq) listEl.innerHTML = `<p class="notice muted">GWDI search is temporarily unavailable — try again in a moment.</p>`;
@@ -10947,7 +10955,10 @@ function initStockCenter() {
     // find every matching strain — someone searching "racE" wants the strains that
     // carry a racE mutation whether or not they happen to be stocked — so the
     // in-stock filter applies only while browsing (no query).
-    const filterInStock = strainsTab && !showAllStrains && !q;
+    // Searches and the plasmid tab still start with everything, but the toggle
+    // can hide out-of-stock items there too.
+    const browsingStrains = strainsTab && !q;
+    const filterInStock = browsingStrains ? !showAllStrains : hideOutOfStock;
     if (filterInStock) items = items.filter((it) => it.in_stock);
     // Word-aware match: the query must sit at the start of a token (preceded by a
     // non-alphanumeric or the string start). This keeps prefix search ("rac" ->
@@ -10962,13 +10973,12 @@ function initStockCenter() {
       return re.test(hay.toLowerCase());
     };
     const shown = items.filter(match);
-    const baseLabel = strainsTab ? (filterInStock ? "in-stock strains" : "strains") : "plasmids";
+    const baseLabel = (filterInStock ? "in-stock " : "") + (strainsTab ? "strains" : "plasmids");
     const count = q ? `${shown.length} of ${items.length.toLocaleString()} ${baseLabel} matching “${escapeHtml(searchEl.value.trim())}”`
                     : `${items.length.toLocaleString()} ${baseLabel}`;
-    // The in-stock toggle only makes sense while browsing; a search already shows all.
-    const toggle = (strainsTab && !q)
+    const toggle = browsingStrains
       ? `<button type="button" class="text-link" data-stock-showall>${showAllStrains ? "Show in-stock only" : `Show all ${data.strains.length.toLocaleString()} strains`}</button>`
-      : "";
+      : stockHideOutToggle(hideOutOfStock);
     if (!shown.length) {
       listEl.innerHTML = `
         <div class="stock-listhead"><p>${count}</p>${toggle}</div>
@@ -10988,7 +10998,7 @@ function initStockCenter() {
       </div>
       <div class="stock-list">${visible.map((it) => stockItemHTML(active, it)).join("")}</div>
       ${pager}`;
-    applyStockStatus(listEl);
+    applyStockStatus(listEl, filterInStock);
   };
 
   const showCheckout = () => { browseView.hidden = true; checkoutView.hidden = false; updateCounts(); goToStep(stockCheckoutState().step); };
@@ -11060,6 +11070,8 @@ function initStockCenter() {
       scrollToY(root.offsetTop - 60);
     } else if (e.target.closest("[data-stock-showall]")) {
       showAllStrains = !showAllStrains; page = 1; renderList();
+    } else if (e.target.closest("[data-stock-hideout]")) {
+      hideOutOfStock = !hideOutOfStock; page = 1; renderList();
     } else if (e.target.closest("[data-gwdi-example]")) {
       searchEl.value = "smp3"; searchEl.focus(); renderGwdi();
     } else if (e.target.closest("[data-stock-checkout]")) {

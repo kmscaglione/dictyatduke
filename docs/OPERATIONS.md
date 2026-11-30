@@ -257,6 +257,13 @@ crontab -e     # add:
 # 30 3 * * * /srv/web/dicty.labs.duke.edu/html/scripts/backup_curation.sh >> "$HOME/curation-backup.log" 2>&1
 ```
 
+**Paper drafts** (`curation_paper_drafts.json`) hold live author links, emails and
+authors' private notes. The pushed copy (`curation_paper_drafts.redacted.json`)
+has those removed. The complete file is kept on the VM only, as dated snapshots in
+`~/dicty-curation-snapshots` (owner-only, newest 30; `CURATION_SNAPSHOT_DIR`
+overrides). Restore from a snapshot to keep author links working; the redacted
+copy recovers the curation but not the links.
+
 Run it once by hand to confirm it pushes. Restore is just a `git clone` of the
 backup repo and copying the JSON back into `uploads/curator_state/`. The deploy
 user needs read access to the state files — they're group-readable by

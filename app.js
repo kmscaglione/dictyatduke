@@ -3309,6 +3309,17 @@ function ddphenoChip(x) {
   return ` <span title="No DDPHENO term has been proposed for this wording" style="${base};border:1px solid #e2e8f0;color:#64748b">DDPHENO: not mapped</span>`;
 }
 
+// A term the AI suggested beside an author's phenotype, after the fact. Drawn
+// dashed, because it is not part of what the author submitted.
+function ddphenoSuggestion(x) {
+  const g = x.suggestion || {};
+  const base = "font-size:10.5px;margin-left:5px;padding:0 5px;border-radius:3px;white-space:nowrap;border:1px dashed";
+  const tip = escapeHtml(`Suggested by AI${g.model ? ` (${g.model})` : ""}${g.at ? `, ${g.at.slice(0, 10)}` : ""}. Not part of the author's submission. ${g.ddpheno_note || ""}`.trim());
+  if (g.ddpheno_id) return ` <span title="${tip}" style="${base} #93c5fd;background:#eff6ff;color:#1d4ed8">AI suggests: ${escapeHtml(g.ddpheno_id)} ${escapeHtml(g.ddpheno_term || "")}</span>`;
+  if (g.no_term) return ` <span title="${tip}" style="${base} #fde68a;color:#92400e">AI suggests: ${/not usable/.test(g.ddpheno_note || "") ? "no usable answer" : "no suitable term"}</span>`;
+  return "";
+}
+
 // Search DDPHENO by name, synonym or id, ranked like the GO search: exact,
 // prefix, word start, substring, then synonyms.
 async function searchDdpheno(q, limit = 12) {
@@ -3502,7 +3513,7 @@ function paperDraftCard(d) {
   const addGoBtn = (x) => pickBtn("pd-addgo", "→ add to GO…",
     "Find the GO term and choose the evidence code. Nothing is saved until you press Save.", x, x.term || x.go_id);
   const addPhenoBtn = (x) => pickBtn("pd-addpheno", "→ add phenotype…",
-    "Find the DDPHENO term for this observation. Nothing is saved until you press Save.", x, x.ddpheno_term || x.phenotype);
+    "Find the DDPHENO term for this observation. Nothing is saved until you press Save.", x, (x.suggestion || {}).ddpheno_term || x.ddpheno_term || x.phenotype);
   const addSumBtn = (x) => `<button type="button" class="pd-addsum" data-gene="${esc(x.gene || "")}" data-sentence="${esc(x.sentence || "")}" data-pmid="${esc(d.pmid)}" title="Append this sentence to the gene's curated summary" style="font-size:10.5px;margin-left:3px;padding:1px 6px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer;white-space:nowrap">→ add to summary</button>`;
   const submitted = sub ? `<div style="margin-top:6px;border-left:3px solid #10b981;padding-left:8px;font-size:12.5px;background:#f0fdf4">
       <strong>Author submitted</strong>${sub.submitter ? ` by ${esc(sub.submitter)}` : ""}${(sub.orcid || {}).id
@@ -3515,7 +3526,7 @@ function paperDraftCard(d) {
                       + (ed ? `<span style="font-size:11px;color:#1d4ed8;font-weight:600"> · ✎ ${ed} changed by the author</span>` : ""); })()}
       ${subRows("Gene summaries", sub.gene_summaries, (x) => `${x.gene || "?"}: ${x.sentence || ""}`, addSumBtn)}
       ${subRows("GO", sub.go, (x) => `${x.gene}: ${x.term} (${x.aspect})${x.go_id ? ` [${x.go_id}]` : " [no GO id]"}`, addGoBtn)}
-      ${subRows("Phenotypes", sub.phenotypes, (x) => `${x.negative ? "[no change] " : ""}${x.gene}: ${x.phenotype}`, addPhenoBtn, ddphenoChip)}
+      ${subRows("Phenotypes", sub.phenotypes, (x) => `${x.negative ? "[no change] " : ""}${x.gene}: ${x.phenotype}`, addPhenoBtn, (x) => ddphenoChip(x) + ddphenoSuggestion(x))}
       ${subRows("Interactions", sub.interactions, (x) => `${x.gene_a} + ${x.gene_b} (${x.type})`)}
       ${sub.note ? `<div style="margin-top:5px;background:#fff;border:1px dashed #cbd5e1;border-radius:5px;padding:5px 7px">
         <strong style="font-size:11px;color:#475569">🔒 Private note from the author</strong>
@@ -3526,6 +3537,7 @@ function paperDraftCard(d) {
           ? `<span style="font-size:11px;color:#047857">✓ handled — hidden from the gene page</span>`
           : `<span style="font-size:11px;color:#b45309">shown on the gene page as awaiting approval</span>`}
         <button type="button" class="pd-handled" data-pmid="${esc(d.pmid)}" data-handled="${sub.handled ? 1 : 0}" style="font-size:11px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">${sub.handled ? "↩ show again" : "✓ mark handled"}</button>
+        ${(sub.phenotypes || []).length ? `<button type="button" class="pd-suggest" data-pmid="${esc(d.pmid)}" title="Ask the AI for a DDPHENO term for each phenotype here. The author's entries, flags, figures, note and your decisions are not changed. Entries held back from the gene page are not sent." style="font-size:11px;padding:1px 7px;border:1px solid #93c5fd;border-radius:4px;background:#fff;color:#1d4ed8;cursor:pointer">Suggest DDPHENO terms</button><span class="pd-suggest-msg" style="font-size:11px"></span>` : ""}
         <button type="button" class="pd-subdel" data-pmid="${esc(d.pmid)}" data-who="${esc(sub.submitter || "")}" title="Delete this submission entirely. The author's link keeps working, so they can curate again from the current draft." style="font-size:11px;padding:1px 7px;border:1px solid #fecaca;border-radius:4px;background:#fff;color:#b91c1c;cursor:pointer">🗑 delete submission</button>
       </div>
     </div>` : "";
@@ -3537,7 +3549,7 @@ function paperDraftCard(d) {
       <div class="muted" style="font-size:12px;margin:3px 0">Corresponding: ${corr}</div>
       <div style="font-size:12.5px;margin:4px 0">Genes: ${geneChips}
         <button type="button" class="pd-refresh-email" data-pmid="${esc(d.pmid)}" title="Rebuild just the invitation email, leaving the curation alone" style="font-size:11px;margin-left:6px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">✉ Refresh email</button>
-        <button type="button" class="pd-redraft" data-pmid="${esc(d.pmid)}" data-imported="${(d.curated_source === "claude-code") ? 1 : 0}" title="Replace the curation with a fresh draft from the abstract (keeps the invitation link)" style="font-size:11px;margin-left:4px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">↻ Redraft from abstract</button>
+        <button type="button" class="pd-redraft" data-pmid="${esc(d.pmid)}" data-imported="${(d.curated_source === "claude-code") ? 1 : 0}" title="Make a fresh AI draft, from the full text if it is attached, otherwise the abstract. The current draft is kept below as an earlier draft, and the author's submission and link are not changed." style="font-size:11px;margin-left:4px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">↻ Redraft from abstract</button>
         <button type="button" class="pd-fulltext" data-pmid="${esc(d.pmid)}" title="Fetch the paper's full text from an openly available copy (private; used to improve the draft)" style="font-size:11px;margin-left:4px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">📄 Fetch full text</button>
         <button type="button" class="pd-upload" data-pmid="${esc(d.pmid)}" title="Attach a copy you already have (PDF, HTML or plain text). Stored privately on this server, never published." style="font-size:11px;margin-left:4px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">⬆ Upload a copy</button>
         <input type="file" class="pd-upload-file" accept=".pdf,.html,.htm,.xml,.txt" hidden></div>
@@ -3768,14 +3780,27 @@ async function loadPaperDrafts() {
           loadPaperDrafts();
         } catch { emailBtn.textContent = "failed"; setTimeout(() => { emailBtn.textContent = orig; emailBtn.disabled = false; }, 1800); }
       });
+      const sugBtn = card.querySelector(".pd-suggest");
+      if (sugBtn) sugBtn.addEventListener("click", async () => {
+        const m = card.querySelector(".pd-suggest-msg");
+        sugBtn.disabled = true; m.style.color = "#475569"; m.textContent = "Looking up terms…";
+        const { ok, d: res } = await curatorApi("/api/curator/papers/suggest-terms", { pmid: sugBtn.dataset.pmid });
+        if (!ok) { sugBtn.disabled = false; m.style.color = "#b91c1c"; m.textContent = (res && res.error) || "Could not suggest terms."; return; }
+        await loadPaperDrafts();
+        const after = document.querySelector(`.paper-draft[data-pmid="${pmid}"] .pd-suggest-msg`);
+        if (after) {
+          after.style.color = "#047857";
+          after.textContent = `${res.suggested} suggested, ${res.no_term} without a term`
+            + (res.unanswered ? `, ${res.unanswered} not answered` : "") + (res.held_back ? `, ${res.held_back} held back and not sent` : "") + ".";
+        }
+      });
       const redraftBtn = card.querySelector(".pd-redraft");
       if (redraftBtn) redraftBtn.addEventListener("click", async () => {
-        // A redraft throws away imported whole-paper curation and replaces it
-        // with an abstract draft. Never let that happen by accident.
+        // The replaced draft is kept, but imported whole-paper curation is
+        // usually the better one, so ask before superseding it.
         if (redraftBtn.dataset.imported === "1" &&
             !confirm("This paper holds imported whole-paper curation.\n\n"
-              + "Redrafting REPLACES it with a fresh draft from the abstract alone, and that cannot be undone here. "
-              + "You would have to import the results file again.\n\nRedraft anyway?")) return;
+              + "Redrafting makes a fresh AI draft in its place. The imported one is kept below it as an earlier draft.\n\nRedraft anyway?")) return;
         const orig = redraftBtn.textContent; redraftBtn.disabled = true; redraftBtn.textContent = "Regenerating…";
         try {
           const r = await fetch("/api/curator/papers/redraft", {
@@ -3785,7 +3810,7 @@ async function loadPaperDrafts() {
           const d2 = await r.json();
           if (!r.ok) throw new Error(d2.error || "failed");
           loadPaperDrafts();
-        } catch { redraftBtn.textContent = "failed"; setTimeout(() => { redraftBtn.textContent = orig; redraftBtn.disabled = false; }, 1600); }
+        } catch (e) { redraftBtn.textContent = orig; redraftBtn.disabled = false; alert((e && e.message) || "Could not redraft. Nothing was changed."); }
       });
       card.querySelectorAll(".pd-addsum").forEach((b) => b.addEventListener("click", async () => {
         const gene = b.dataset.gene, sentence = b.dataset.sentence, refpmid = b.dataset.pmid;

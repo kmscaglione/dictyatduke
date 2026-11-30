@@ -53,6 +53,48 @@ for f in "${FILES[@]}"; do
   fi
 done
 
+# The paper-curation queue (AI drafts, author submissions, curator decisions).
+# It also holds things that must not leave this server: live author links
+# (anyone with one can submit), email addresses, and the authors' private notes.
+# So the pushed copy is redacted, and the complete file is kept only here, as a
+# dated owner-only snapshot (newest 30). If redaction fails, nothing is pushed
+# for this file. It is never copied raw into the backup repo.
+DRAFTS="$STATE_DIR/curation_paper_drafts.json"
+SNAP_DIR="${CURATION_SNAPSHOT_DIR:-$HOME/dicty-curation-snapshots}"
+if [ -r "$DRAFTS" ]; then
+  if (umask 077 && mkdir -p "$SNAP_DIR" && chmod 700 "$SNAP_DIR" \
+      && cp -f "$DRAFTS" "$SNAP_DIR/curation_paper_drafts.$(date -u +%Y-%m-%d).json" \
+      && chmod 600 "$SNAP_DIR"/curation_paper_drafts.*.json); then
+    ls -1 "$SNAP_DIR"/curation_paper_drafts.*.json | sort -r | tail -n +31 | while read -r old; do rm -f "$old"; done
+  else
+    log "WARNING: could not snapshot the paper drafts in $SNAP_DIR"
+  fi
+  if python3 - "$DRAFTS" "$BACKUP_REPO/curation_paper_drafts.redacted.json" <<'PY'
+import json, os, sys
+src, dst = sys.argv[1], sys.argv[2]
+DROP = {"token", "session_url", "email_text", "corr_email", "email"}
+def scrub(x):
+    if isinstance(x, dict):
+        return {k: scrub(v) for k, v in x.items() if k not in DROP}
+    return [scrub(v) for v in x] if isinstance(x, list) else x
+raw = json.load(open(src))
+out = scrub(raw)
+for d in out.get("drafts", []):
+    (d.get("submission") or {}).pop("note", None)      # private to author and curator
+blob = json.dumps(out, indent=1, ensure_ascii=False, sort_keys=True)
+# Belt and braces: no link token may survive anywhere, in any field.
+for d in raw.get("drafts", []):
+    if d.get("token") and d["token"] in blob:
+        sys.exit("a link token survived redaction")
+with open(dst + ".tmp", "w") as fh:
+    fh.write(blob)
+os.replace(dst + ".tmp", dst)
+PY
+  then copied=$((copied + 1))
+  else rm -f "$BACKUP_REPO/curation_paper_drafts.redacted.json.tmp"; log "ERROR: paper drafts not redacted, so not pushed"
+  fi
+fi
+
 if [ "$copied" -eq 0 ]; then
   log "WARNING: no readable state files under $STATE_DIR (permission? nothing curated yet?)"
 fi

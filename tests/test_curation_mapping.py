@@ -103,7 +103,7 @@ class DraftStoreTest(unittest.TestCase):
         self.assertTrue(d["ai_history"][-1]["replaced_at"])
         for i in range(8):
             serve.import_curation_results([{"pmid": "123", "summary": f"again {i}"}])
-        self.assertEqual(len(self.draft()["ai_history"]), 5)
+        self.assertEqual(self.draft()["ai_history"][0]["summary"], "first")   # what the author saw, never trimmed
 
     def test_bundle_carries_the_ontology(self):
         b = serve.paper_export_bundle()
@@ -138,6 +138,152 @@ class DraftStoreTest(unittest.TestCase):
         serve.paper_session_submit("tok", {"curation": cur})          # unchanged resubmission
         item = serve.annotate_submission(self.draft()["submission"])["go"][0]
         self.assertEqual(item["added"][0]["what"], "GO:0006909 phagocytosis, IMP")
+
+
+class ReturnedPaperTest(DraftStoreTest):
+    """Redraft and term suggestions on a paper an author has returned."""
+
+    def setUp(self):
+        super().setUp()
+        self.saved = {k: getattr(serve, k) for k in (
+            "fetch_pubmed_meta", "fetch_pubmed_full", "_build_draft", "_analyze_generate", "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY", "PAPER_AUTODRAFT", "_analyze_record_tokens", "_SUGGEST_BATCH")}
+        serve.fetch_pubmed_meta, serve.fetch_pubmed_full = (lambda ids: []), (lambda ids: {})
+        serve.ANTHROPIC_API_KEY, serve.GEMINI_API_KEY, serve.PAPER_AUTODRAFT = "", "k", "gemini"
+        serve._analyze_record_tokens = lambda n: None
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(serve, k, v)
+        super().tearDown()
+
+    def returned(self):
+        serve.import_curation_results([{"pmid": "123", "phenotypes": [
+            {"gene": "g", "phenotype": "AI original wording"}, {"gene": "g", "phenotype": "left unticked"},
+            {"gene": "g", "phenotype": "kept", "ddpheno_id": "DDPHENO:0000433"}]}])
+        serve.paper_session_submit("tok", {"note": "SECRET NOTE", "submitter": "Author Name", "curation": {"phenotypes": [
+            {"gene": "g", "phenotype": "author wording", "edited": True, "figure": "Fig 1"},
+            {"gene": "g", "phenotype": "kept"},
+            {"gene": "g", "phenotype": "HELD entry", "unsure": True}]}})
+        return self.draft()
+
+    def stub_ai(self, reply):
+        self.prompts = []
+        def gen(q, ctx):
+            self.prompts.append(q)
+            return (reply(q) if callable(reply) else reply), 1
+        serve._analyze_generate = gen
+
+    def build(self, ai):
+        serve._build_draft = lambda p: {"genes": [], "ai": ai, "token": "other"}
+
+    def test_redraft_keeps_original_and_submission(self):
+        before = self.returned()
+        self.build({"ok": True, "summary": "new", "phenotypes": []})
+        self.assertTrue(serve.redraft_paper("123").get("ok"))
+        d = self.draft()
+        self.assertEqual(d["submission"], before["submission"])
+        self.assertEqual((d["token"], d["status"]), (before["token"], before["status"]))
+        kept = [p["phenotype"] for p in d["ai_history"][-1]["phenotypes"]]
+        self.assertEqual(kept, ["AI original wording", "left unticked", "kept"])
+        self.assertNotIn("curated_source", d)
+        serve.paper_session_submit("tok", {"curation": {"phenotypes": [{"gene": "g", "phenotype": "kept"}]}})
+        self.assertEqual(self.draft()["submission"]["phenotypes"][0]["ddpheno_id"], "DDPHENO:0000433")
+
+    def test_failed_redraft_changes_nothing(self):
+        before = self.returned()
+        self.build({"ok": False, "note": "AI failed."})
+        self.assertIn("Nothing was changed", serve.redraft_paper("123")["error"])
+        self.assertEqual(self.draft(), before)
+
+    def test_reply_without_json_is_not_a_draft(self):
+        self.stub_ai("I can't help with that request.")
+        self.assertFalse(serve._curation_ai_draft({"pmid": "1", "abstract": "a"}, [], full_text="x")["ok"])
+
+    def test_author_submitting_during_a_redraft_is_kept(self):
+        def slow(p):
+            serve.paper_session_submit("tok", {"curation": {"phenotypes": [{"gene": "g", "phenotype": "arrived meanwhile"}]}})
+            return {"genes": [], "ai": {"ok": True, "phenotypes": []}, "token": "other"}
+        serve._build_draft = slow
+        serve.redraft_paper("123")
+        self.assertEqual(self.draft()["submission"]["phenotypes"][0]["phenotype"], "arrived meanwhile")
+
+    GOOD = json.dumps({"terms": [
+        {"n": 1, "id": "DDPHENO:0000433", "name": "increased secretion of lysosomal enzymes"}, {"n": 2, "id": "", "name": ""}]})
+
+    def test_suggestions_leave_the_submission_alone(self):
+        before = self.returned()
+        self.stub_ai(self.GOOD)
+        r = serve.suggest_submission_terms("123", "Bob")
+        self.assertEqual((r["suggested"], r["no_term"], r["held_back"], r["unanswered"]), (1, 1, 1, 0))
+        d = self.draft()
+        sugs = d.pop("term_suggestions")
+        self.assertEqual(d, before)                                  # everything else identical
+        self.assertEqual(len(sugs), 2)
+        view = serve.curator_submission_view({**d, "term_suggestions": sugs})["phenotypes"]
+        self.assertEqual(view[0]["suggestion"]["ddpheno_id"], "DDPHENO:0000433")
+        self.assertTrue(view[1]["suggestion"]["no_term"])
+        self.assertEqual(view[2]["suggestion"], {})
+
+    def test_private_text_never_reaches_the_ai_or_the_author(self):
+        self.returned()
+        self.stub_ai(self.GOOD)
+        serve.suggest_submission_terms("123", "Bob")
+        sent = " ".join(self.prompts)
+        self.assertIn("author wording", sent)
+        for private in ("SECRET NOTE", "HELD entry", "Author Name", "tok\""):
+            self.assertNotIn(private, sent)
+        self.assertNotIn("suggestion", json.dumps(serve.paper_session_get("tok")[1]))
+
+    def test_id_and_name_must_agree(self):
+        self.returned()
+        for tid, name in (("DDPHENO:0000433", "aberrant spore color"), ("DDPHENO:9999999", "made up"), ("DDPHENO:0000433", "")):
+            self.stub_ai(json.dumps({"terms": [{"n": 1, "id": tid, "name": name}, {"n": 99, "id": tid, "name": name}]}))
+            r = serve.suggest_submission_terms("123", "Bob")
+            self.assertEqual((r["suggested"], r["no_term"], r["unanswered"]), (0, 1, 1))
+
+    def test_failed_suggestion_saves_nothing(self):
+        before = self.returned()
+        serve._SUGGEST_BATCH = 1                                     # second batch fails
+        self.stub_ai(lambda q: self.GOOD if len(self.prompts) == 1 else "no JSON here")
+        with self.assertRaises(ValueError):
+            serve.suggest_submission_terms("123", "Bob")
+        self.assertEqual(self.draft(), before)
+
+
+class BackupScriptTest(unittest.TestCase):
+    """The pushed copy of the paper drafts carries nothing private."""
+
+    def test_redacted_copy_and_private_snapshot(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            state, repo, bare = t / "state", t / "repo", t / "bare.git"
+            state.mkdir()
+            git = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, text=True)
+            git("init", "-q", "--bare", str(bare))
+            git("clone", "-q", str(bare), str(repo))
+            draft = {"pmid": "1", "token": "LINKTOKEN", "session_url": "/c?t=LINKTOKEN", "email_text": "see LINKTOKEN",
+                     "corr_email": "a@example.org", "ai": {"ok": True, "summary": "kept"},
+                     "ai_history": [{"summary": "original"}], "submission": {"note": "PRIVATE", "go": []}}
+            (state / "curation_paper_drafts.json").write_text(json.dumps({"drafts": [draft]}))
+            env = {**os.environ, "HOME": str(t), "CURATION_STATE_DIR": str(state), "CURATION_BACKUP_REPO": str(repo),
+                   "CURATION_SNAPSHOT_DIR": str(t / "snaps")}
+            run = lambda: subprocess.run(["bash", str(ROOT / "scripts/backup_curation.sh")], env=env, capture_output=True, text=True)
+            r = run()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            pushed = git("--git-dir", str(bare), "log", "-p", "--all").stdout
+            self.assertIn("original", pushed)
+            for private in ("LINKTOKEN", "a@example.org", "PRIVATE"):
+                self.assertNotIn(private, pushed)
+            snaps = list((t / "snaps").glob("*.json"))
+            self.assertEqual(json.loads(snaps[0].read_text())["drafts"][0]["token"], "LINKTOKEN")
+            self.assertEqual(snaps[0].stat().st_mode & 0o077, 0)
+            # A token hiding in an unexpected field: refuse to push the new copy.
+            draft["abstract"] = "stray LINKTOKEN"
+            (state / "curation_paper_drafts.json").write_text(json.dumps({"drafts": [draft]}))
+            self.assertIn("not pushed", run().stdout)
+            self.assertNotIn("LINKTOKEN", git("--git-dir", str(bare), "log", "-p", "--all").stdout)
 
 
 if __name__ == "__main__":

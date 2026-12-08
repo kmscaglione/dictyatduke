@@ -463,13 +463,29 @@ def check_goldenbraid_files():
                   if not wrong else f"{g['title']}: {len(wrong)} files differ in size from the manifest")
 
 
+def check_stock_goldenbraid():
+    """stock_center.json tags the GoldenBraid plasmids (from the API's
+    plasmid_type filter) for the Stock Center's GoldenBraid tab. A rebuild that
+    drops the tag empties that tab silently. pDGB_O2_0006 (DBP0391806) is the canary."""
+    print("Stock Center GoldenBraid plasmids")
+    try:
+        plasmids = load("stock_center.json").get("plasmids", [])
+    except (OSError, ValueError) as e:
+        return fail(f"could not load stock_center.json ({e})")
+    gb = [p for p in plasmids if p.get("goldenbraid")]
+    check(len(gb) >= 250, f"GoldenBraid plasmids tagged {len(gb)} (>= 250)")
+    canary = next((p for p in plasmids if p.get("id") == "DBP0391806"), {})
+    check(canary.get("goldenbraid") is True, "canary DBP0391806 (pDGB_O2_0006) is tagged GoldenBraid"
+          if canary.get("goldenbraid") else "canary DBP0391806 lost its GoldenBraid tag")
+
+
 def main():
     print("=== dictyBase data self-check ===")
     for fn in (check_facets, check_featured_loci, check_gaf_fresh, check_headline,
                check_gomer, check_function_summaries, check_strain_gene_links,
                check_phenotype_refs, check_strain_metadata, check_ddb0_ids,
                check_insitu_maeda, check_go_complex_terms, check_ax2_orthologs,
-               check_gene_loci, check_goldenbraid_files):
+               check_gene_loci, check_goldenbraid_files, check_stock_goldenbraid):
         fn()
     print(f"\n{_checks - _fail}/{_checks} checks passed"
           + (f" — {_fail} FAILED" if _fail else " — all good"))

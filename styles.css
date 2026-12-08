@@ -795,6 +795,29 @@ button,
   padding: 6px 0; border-top: 1px solid #edf1ee;
 }
 .stock-cart-list li:first-child { border-top: 0; }
+.stock-cart-fee { display: inline-flex; gap: 12px; align-items: baseline; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stock-cart-list li.stock-cart-total { border-top: 2px solid var(--line); }
+.stock-badge.out { color: #8a5a00; background: #fdf3dc; }
+
+/* Stock Center checkout (port of the DSC ordering app's order form) */
+.stock-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+.stock-form-grid .form-field { margin-bottom: 10px; }
+.form-field .field-msg { display: block; margin-top: 3px; font-size: 12px; color: var(--red, #c0392b); }
+.stock-radios { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 4px 0 10px; font-size: 14px; }
+.stock-radios label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.stock-radios.field-error { outline: 1px solid var(--red, #c0392b); outline-offset: 4px; border-radius: 4px; }
+.stock-check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.stock-infobox { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 10px 0; font-size: 13.5px; line-height: 1.5; }
+.stock-infobox p { margin: 0 0 6px; }
+.stock-infobox p:last-child { margin-bottom: 0; }
+.stock-testmode { border-color: #e7c66b; background: #fffaeb; }
+.stock-testmode pre { max-height: 320px; overflow: auto; font-size: 12px; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+.stock-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+.stock-review-grid h4, .annotation-form h4 { margin: 12px 0 4px; }
+.stock-review-grid p { margin: 0 0 6px; font-size: 14px; line-height: 1.5; }
+@media (max-width: 620px) {
+  .stock-form-grid, .stock-review-grid { grid-template-columns: minmax(0, 1fr); }
+}
 
 .start-banner-icon { font-size: 26px; line-height: 1; }
 .start-banner-text { flex: 1; font-size: 14.5px; line-height: 1.45; }

@@ -1360,7 +1360,7 @@ function renderSuggestions(query) {
   // Only reach out to NCBI when we have nothing locally (aliases, other taxa, UniProt IDs).
   clearTimeout(suggestionDebounceTimer);
   if (!local.length && !indexed.length && !pages.length) {
-    if (looksLikeAX2(query)) { fetchAX2Suggestions(query); return; }
+    if (looksLikeAltGeneId(query)) { fetchAX2Suggestions(query); return; }
     suggestionDebounceTimer = setTimeout(() => fetchNCBISuggestions(query, local), 400);
   }
 }
@@ -1423,6 +1423,24 @@ function looksLikeAX2(q) {
   return normalizeAX2(q) !== null;
 }
 
+// A dictyBase feature id (DDB0185015), bare or in STRING's 44689.DDB0185015
+// form. Mirrors norm_ddb0 server-side. Each one belongs to exactly one gene.
+function normalizeDDB0(q) {
+  const m = /^(?:44689\.)?(DDB0\d{6})$/i.exec(String(q || "").trim());
+  return m ? m[1].toUpperCase() : null;
+}
+
+// An id with no local record that the server resolves to an AX4 gene: an
+// AX2-214 gene id or a dictyBase feature id. Returns its canonical form.
+function normalizeAltGeneId(q) {
+  return normalizeAX2(q) || normalizeDDB0(q);
+}
+function looksLikeAltGeneId(q) {
+  return normalizeAltGeneId(q) !== null;
+}
+// How to name an id's source in a result line or tag.
+const viaLabel = (via) => (via && via.source === "AX2-214" ? "AX2-214" : "feature ID");
+
 // An AX2-214 gene id (e.g. from reads mapped to the AX2 genome) has no local
 // record, so resolve it to its AX4 ortholog(s) through /api/search and offer
 // those as suggestions. Orthogroup-level link (Holland*, Ahmed* et al. 2025).
@@ -1431,7 +1449,7 @@ async function fetchAX2Suggestions(query) {
     const data = await (await fetch(`/api/search?q=${encodeURIComponent(query.trim())}&limit=10`)).json();
     const rows = (data.results || []).filter((r) => r.via && /^DDB_G\d+$/.test(r.ddb || ""));
     if (!rows.length) {
-      suggestions.innerHTML = `<div class="notice muted">No AX2-214 ortholog found for <em>${escapeHtml(query.trim())}</em>.</div>`;
+      suggestions.innerHTML = `<div class="notice muted">No ${looksLikeAX2(query) ? "AX4 ortholog" : "gene"} found for <em>${escapeHtml(query.trim())}</em>.</div>`;
       return;
     }
     const note = rows.length > 1
@@ -1443,9 +1461,9 @@ async function fetchAX2Suggestions(query) {
       <button class="suggestion" type="button" data-href="/gene/${encodeURIComponent(r.symbol || r.ddb)}">
         <span>
           <strong>${escapeHtml(r.symbol)}${r.name ? ` · ${escapeHtml(r.name)}` : ""}</strong>
-          <small>D. discoideum · AX2-214 ${escapeHtml(r.via.id)}</small>
+          <small>D. discoideum · ${r.via.source === "AX2-214" ? "AX2-214" : "dictyBase feature ID"} ${escapeHtml(r.via.id)}</small>
         </span>
-        <span class="tag">AX2-214</span>
+        <span class="tag">${viaLabel(r.via)}</span>
       </button>`).join("");
   } catch {
     suggestions.innerHTML = `<div class="notice muted">Could not look up <em>${escapeHtml(query.trim())}</em> right now.</div>`;
@@ -1559,10 +1577,14 @@ async function openRemoteGene(ncbiId) {
     const localSymbol = local && local.symbol && !/^DDB_G\d+$/i.test(local.symbol) ? local.symbol : "";
     const symbol = localSymbol || item.name || ncbiId;
     const name = item.description || (local && local.name) || "";
+    // Prefer our catalog's location: it is 1-based, like the gene model and the
+    // genome browser. NCBI's esummary chrstart/chrstop count from 0, so taken
+    // as they come they read one base short at both ends; add 1 when we fall back.
     const chrInfo = item.genomicinfo?.[0];
-    const location = chrInfo
-      ? `${chrInfo.chraccver}: ${Number(chrInfo.chrstart).toLocaleString()}–${Number(chrInfo.chrstop).toLocaleString()}`
-      : "See NCBI Gene record";
+    const location = (local && local.location)
+      || (chrInfo
+        ? `${chrInfo.chraccver}: ${(Number(chrInfo.chrstart) + 1).toLocaleString()}–${(Number(chrInfo.chrstop) + 1).toLocaleString()}`
+        : "See NCBI Gene record");
     const aliasList = [
       ...(item.otheraliases ? item.otheraliases.split(",").map((s) => s.trim()).filter(Boolean) : []),
       ...(item.otherdesignations ? item.otherdesignations.split("|").map((s) => s.trim()).filter(Boolean) : [])
@@ -4660,7 +4682,7 @@ function renderConvertPage() {
         <div class="record-title">
           <p class="eyebrow">Tools</p>
           <h2>Gene ID converter</h2>
-          <p>Paste a mixed list of gene identifiers — symbols (<em>mhcA</em>), DDB_G ids, UniProt accessions, NCBI Gene ids, or AX2-214 gene ids (<em>DD_AX2_…</em>) — and get them resolved to a single normalized table with every cross-reference. Unrecognized inputs are flagged.</p>
+          <p>Paste a mixed list of gene identifiers — symbols (<em>mhcA</em>), DDB_G ids, UniProt accessions, NCBI Gene ids, AX2-214 gene ids (<em>DD_AX2_…</em>), or dictyBase feature IDs (<em>DDB0185015</em>, also STRING's <em>44689.DDB0185015</em>) — and get them resolved to a single normalized table with every cross-reference. Unrecognized inputs are flagged.</p>
         </div>
       </header>
       <div class="record-body">
@@ -4679,7 +4701,7 @@ function initConvert() {
   if (b) b.addEventListener("click", runConvert);
   const ex = document.getElementById("convert-example");
   if (ex) ex.addEventListener("click", () => {
-    document.getElementById("convert-input").value = "mhcA rasG cln5\nDDB_G0286355\nP08799\n8629223\nnotagene";
+    document.getElementById("convert-input").value = "mhcA rasG cln5\nDDB_G0286355\nP08799\n8629223\n44689.DDB0185015\nnotagene";
     runConvert();
   });
 }
@@ -4697,25 +4719,26 @@ async function runConvert() {
   } catch { out.innerHTML = `<p class="notice">Could not resolve identifiers right now.</p>`; return; }
   const td = "padding:5px 8px";
   const rows = (data.results || []).map((r) => {
-    if (!r.found) return `<tr style="border-bottom:1px solid var(--line,#eef2f3)"><td style="${td}"><code>${escapeHtml(r.input)}</code></td><td style="${td}" colspan="5"><span style="color:#b91c1c">not found</span></td></tr>`;
+    if (!r.found) return `<tr style="border-bottom:1px solid var(--line,#eef2f3)"><td style="${td}"><code>${escapeHtml(r.input)}</code></td><td style="${td}" colspan="6"><span style="color:#b91c1c">not found</span></td></tr>`;
     const up = r.uniprot ? `<a class="text-link" href="https://www.uniprot.org/uniprotkb/${encodeURIComponent(r.uniprot)}" target="_blank" rel="noopener">${escapeHtml(r.uniprot)}</a>` : "—";
     const nc = r.ncbiGene ? `<a class="text-link" href="https://www.ncbi.nlm.nih.gov/gene/${encodeURIComponent(r.ncbiGene)}" target="_blank" rel="noopener">${escapeHtml(r.ncbiGene)}</a>` : "—";
     return `<tr style="border-bottom:1px solid var(--line,#eef2f3)">
       <td style="${td}"><code>${escapeHtml(r.input)}</code></td>
       <td style="${td}"><a class="text-link" href="/gene/${encodeURIComponent(r.symbol)}" data-ddb-ref="${escapeHtml(r.ddb)}"><strong>${escapeHtml(r.symbol)}</strong></a></td>
       <td style="${td}">${escapeHtml(r.ddb)}</td>
+      <td style="${td}">${escapeHtml(r.ddb0 || "—")}</td>
       <td style="${td}">${up}</td>
       <td style="${td}">${nc}</td>
       <td style="${td};color:var(--muted,#6b7280)">${escapeHtml(r.name || "")}${r.via ? ` <span class="tag" style="font-size:.65rem">via ${escapeHtml(r.via)}</span>` : ""}</td></tr>`;
   }).join("");
-  const tsv = ["input\tsymbol\tddb_g\tuniprot\tncbi_gene\tname",
-    ...(data.results || []).filter((r) => r.found).map((r) => [r.input, r.symbol, r.ddb, r.uniprot, r.ncbiGene, r.name].join("\t"))].join("\n");
+  const tsv = ["input\tsymbol\tddb_g\tddb0_feature_id\tuniprot\tncbi_gene\tname",
+    ...(data.results || []).filter((r) => r.found).map((r) => [r.input, r.symbol, r.ddb, r.ddb0 || "", r.uniprot, r.ncbiGene, r.name].join("\t"))].join("\n");
   out.innerHTML = `
     <p style="font-size:.8125rem;color:var(--muted,#6b7280);margin:0 0 8px">${data.found} of ${data.count} resolved.
       <button type="button" id="convert-copy" class="text-link" style="background:none;border:none;cursor:pointer;color:var(--teal-dark)">Copy as TSV</button></p>
     <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:0.8125rem">
       <thead><tr style="text-align:left;border-bottom:2px solid var(--line,#d7dee0)">
-        <th style="${td}">Input</th><th style="${td}">Symbol</th><th style="${td}">DDB_G</th><th style="${td}">UniProt</th><th style="${td}">NCBI Gene</th><th style="${td}">Name</th>
+        <th style="${td}">Input</th><th style="${td}">Symbol</th><th style="${td}">DDB_G</th><th style="${td}" title="Current dictyBase feature (gene model) ID">Feature ID</th><th style="${td}">UniProt</th><th style="${td}">NCBI Gene</th><th style="${td}">Name</th>
       </tr></thead><tbody>${rows}</tbody></table></div>`;
   const cp = document.getElementById("convert-copy");
   if (cp) cp.addEventListener("click", () => { navigator.clipboard && navigator.clipboard.writeText(tsv); cp.textContent = "Copied ✓"; });
@@ -6146,14 +6169,14 @@ function initGenomeBrowser() {
     }
     // An AX2-214 gene id on the AX4 view: jump to its AX4 ortholog (the first,
     // if it is in a paralog family; the message says how many there are).
-    if (looksLikeAX2(q) && !resolveGene(q)) {
-      const a2 = normalizeAX2(q);
+    if (looksLikeAltGeneId(q) && !resolveGene(q)) {
+      const a2 = normalizeAltGeneId(q);
       searchMsg.style.color = "var(--muted,#6b7280)"; searchMsg.textContent = "Searching…";
       fetch(`/api/search?q=${encodeURIComponent(a2)}&limit=40`).then((r) => r.json()).then((data) => {
         const hits = (data.results || []).filter((r) => r.via && /^DDB_G\d+$/.test(r.ddb || ""));
         const entry = hits.map((h) => geneIndex.find((g) => g.id === h.ddb)).find(Boolean);
         const loc = entry && geneLocus(entry);
-        if (!loc) { searchMsg.style.color = "#b91c1c"; searchMsg.textContent = `No AX4 ortholog with coordinates for ${a2}.`; return; }
+        if (!loc) { searchMsg.style.color = "#b91c1c"; searchMsg.textContent = `No AX4 gene with coordinates for ${a2}.`; return; }
         const more = hits.length > 1 ? ` (1 of ${hits.length} in its orthogroup)` : "";
         searchMsg.textContent = `${a2} → ${entry.symbol} · ${loc.chrom}${more}`;
         if (igvBrowser) igvBrowser.search(`${loc.chrom}:${Math.max(1, loc.start - 2000)}-${loc.end + 2000}`);
@@ -12704,7 +12727,63 @@ async function loadGeneModel(gene) {
   svg += `<text x="${pad}" y="12" font-size="9" fill="var(--muted,#6b7280)">${m.chrom} (${m.strand})</text>`;
   svg += `<text x="${W - pad}" y="12" font-size="9" fill="var(--muted,#6b7280)" text-anchor="end">${glen.toLocaleString()} bp</text>`;
   svg += `</svg>`;
-  el.innerHTML = `<h3>Gene model <span style="font-size:0.75rem;font-weight:500;color:var(--muted,#6b7280)">— ${m.exons.length} exon${m.exons.length === 1 ? "" : "s"}, ${m.strand} strand</span></h3>${svg}<p style="font-size:0.72rem;color:var(--muted,#6b7280);margin:4px 0 0">Tall teal = coding (CDS), short grey = UTR/non-coding exon, line = intron. ${m.strand === "+" ? "5′→3′ left to right." : "Minus strand (coordinates increase left to right)."}</p>`;
+  const table = geneModelTable(m, gene);
+  el.innerHTML = `<h3>Gene model <span style="font-size:0.75rem;font-weight:500;color:var(--muted,#6b7280)">— ${m.exons.length} exon${m.exons.length === 1 ? "" : "s"}, ${m.strand} strand</span></h3>${svg}<p style="font-size:0.72rem;color:var(--muted,#6b7280);margin:4px 0 0">Tall teal = coding (CDS), short grey = UTR/non-coding exon, line = intron. ${m.strand === "+" ? "5′→3′ left to right." : "Minus strand (coordinates increase left to right)."}</p>${table.html}`;
+  const cp = el.querySelector("[data-gm-copy]");
+  if (cp) cp.addEventListener("click", () => {
+    try { navigator.clipboard.writeText(table.tsv); cp.textContent = "Copied ✓"; } catch { cp.textContent = "Copy failed"; }
+  });
+}
+
+// Exon and intron boundaries and lengths, in transcript order (5′→3′), so a
+// minus-strand gene's exon 1 is its highest-coordinate exon. Coordinates are
+// 1-based and inclusive, as in the GFF the models come from.
+function geneModelParts(m) {
+  const minus = m.strand === "-";
+  const exons = [...m.exons].map(([s, e]) => [Math.min(s, e), Math.max(s, e)]).sort((a, b) => a[0] - b[0]);
+  if (minus) exons.reverse();
+  const cds = (m.cds || []).map(([s, e]) => [Math.min(s, e), Math.max(s, e)]);
+  const codingBp = (s, e) => cds.reduce((n, [cs, ce]) => n + Math.max(0, Math.min(e, ce) - Math.max(s, cs) + 1), 0);
+  const parts = [];
+  exons.forEach(([s, e], i) => {
+    const len = e - s + 1, c = codingBp(s, e);
+    parts.push({ kind: "Exon", n: i + 1, start: s, end: e, len,
+      type: cds.length ? (c === len ? "coding" : c === 0 ? "UTR" : "coding + UTR") : "non-coding" });
+    const next = exons[i + 1];
+    if (next) {
+      const is = minus ? next[1] + 1 : e + 1, ie = minus ? s - 1 : next[0] - 1;
+      if (ie >= is) parts.push({ kind: "Intron", n: i + 1, start: is, end: ie, len: ie - is + 1, type: "" });
+    }
+  });
+  const exonBp = parts.filter((p) => p.kind === "Exon").reduce((n, p) => n + p.len, 0);
+  const cdsBp = cds.reduce((n, [cs, ce]) => n + (ce - cs + 1), 0);
+  return { parts, exonBp, cdsBp };
+}
+
+function geneModelTable(m, gene) {
+  const { parts, exonBp, cdsBp } = geneModelParts(m);
+  const nIntron = parts.filter((p) => p.kind === "Intron").length;
+  const td = "padding:3px 10px;text-align:right;font-variant-numeric:tabular-nums";
+  const rows = parts.map((p) => `<tr style="border-bottom:1px solid var(--line,#eef2f3)${p.kind === "Intron" ? ";color:var(--muted,#6b7280)" : ""}">
+      <td style="padding:3px 10px">${p.kind} ${p.n}</td><td style="${td}">${p.start.toLocaleString()}</td><td style="${td}">${p.end.toLocaleString()}</td>
+      <td style="${td}">${p.len.toLocaleString()}</td><td style="padding:3px 10px">${p.type}</td></tr>`).join("");
+  const sym = (gene && (gene.symbol || gene.ddb)) || "";
+  const tsv = [`# ${sym} ${m.chrom} ${m.strand} strand; 1-based inclusive; transcript order 5'->3'`,
+    "feature\tnumber\tstart\tend\tlength_bp\ttype",
+    ...parts.map((p) => [p.kind.toLowerCase(), p.n, p.start, p.end, p.len, p.type].join("\t"))].join("\n");
+  const html = `
+    <details class="gene-model-table" open style="margin-top:8px">
+      <summary style="cursor:pointer;font-size:0.8125rem;font-weight:600">Exon and intron coordinates
+        <span style="font-weight:400;color:var(--muted,#6b7280)">· ${m.exons.length} exon${m.exons.length === 1 ? "" : "s"}, ${nIntron} intron${nIntron === 1 ? "" : "s"} · exons ${exonBp.toLocaleString()} bp${cdsBp ? ` · CDS ${cdsBp.toLocaleString()} bp` : ""}</span></summary>
+      <div style="max-height:320px;overflow:auto;margin-top:6px">
+        <table style="border-collapse:collapse;font-size:0.8125rem;min-width:420px">
+          <thead><tr style="text-align:left;border-bottom:2px solid var(--line,#d7dee0)">
+            <th style="padding:3px 10px">Feature</th><th style="${td}">Start</th><th style="${td}">End</th><th style="${td}">Length (bp)</th><th style="padding:3px 10px">Exon type</th></tr></thead>
+          <tbody>${rows}</tbody></table></div>
+      <p style="font-size:0.72rem;color:var(--muted,#6b7280);margin:4px 0 0">${escapeHtml(m.chrom)} coordinates, 1-based and inclusive, numbered 5′→3′ along the transcript${m.strand === "-" ? " (minus strand, so exon 1 has the highest coordinates)" : ""}.${nIntron ? "" : " This gene has no introns."}
+        <button type="button" data-gm-copy class="text-link" style="background:none;border:none;cursor:pointer;color:var(--teal-dark);font-size:inherit;padding:0 0 0 4px">Copy as TSV</button></p>
+    </details>`;
+  return { html, tsv };
 }
 
 // KEGG pathway membership (assets/kegg_pathways.json, keyed by DDB_G id).
@@ -13242,7 +13321,7 @@ function runSearchPageQuery(mode, value) {
   }
   if (mode === "general") {
     renderGeneralResults(el, q);
-    if (looksLikeAX2(q)) runGeneralAX2(el, q, req);
+    if (looksLikeAltGeneId(q)) runGeneralAX2(el, q, req);
   }
   else if (mode === "phenotype") runPhenotypeSearch(el, q, req);
   else if (mode === "go") runGOTermSearch(el, q, null, req);
@@ -13253,15 +13332,15 @@ function runSearchPageQuery(mode, value) {
 // for its AX4 ortholog(s) (orthogroup-level, Holland*, Ahmed* et al. 2025) and
 // shows them as the Genes section, in place of "nothing matches".
 async function runGeneralAX2(el, q, req) {
-  el.innerHTML = `<p class="notice muted">Looking up AX2-214 gene ${escapeHtml(normalizeAX2(q))}…</p>`;
+  el.innerHTML = `<p class="notice muted">Looking up ${looksLikeAX2(q) ? "AX2-214 gene" : "dictyBase feature ID"} ${escapeHtml(normalizeAltGeneId(q))}…</p>`;
   let hits = [];
   try {
-    const data = await (await fetch(`/api/search?q=${encodeURIComponent(normalizeAX2(q))}&limit=40`)).json();
+    const data = await (await fetch(`/api/search?q=${encodeURIComponent(normalizeAltGeneId(q))}&limit=40`)).json();
     hits = (data.results || []).filter((r) => r.via && /^DDB_G\d+$/.test(r.ddb || ""));
   } catch { /* handled below */ }
   if (req !== searchPageReq) return;   // a newer query has started
   if (!hits.length) {
-    el.innerHTML = `<p class="notice">No AX4 ortholog found for AX2-214 gene ${escapeHtml(normalizeAX2(q))}.</p>`;
+    el.innerHTML = `<p class="notice">No AX4 gene found for ${looksLikeAX2(q) ? "AX2-214 gene" : "dictyBase feature ID"} ${escapeHtml(normalizeAltGeneId(q))}.</p>`;
     return;
   }
   const id = hits[0].via.id;
@@ -13270,7 +13349,7 @@ async function runGeneralAX2(el, q, req) {
     : "";
   el.innerHTML = `
     <div class="data-block" style="margin-bottom:14px">
-      <h3 style="font-size:0.9375rem">Genes <span style="font-weight:500;color:var(--muted,#6b7280)">· ${hits.length} · AX4 ortholog of AX2-214 ${escapeHtml(id)}</span></h3>
+      <h3 style="font-size:0.9375rem">Genes <span style="font-weight:500;color:var(--muted,#6b7280)">· ${hits.length} · ${hits[0].via.source === "AX2-214" ? "AX4 ortholog of AX2-214" : "gene for dictyBase feature ID"} ${escapeHtml(id)}</span></h3>
       ${note}
       <div class="technique-links">${hits.map((r) =>
         `<a class="technique-link curated-xref" data-ddb-ref="${escapeHtml(r.ddb)}" href="/gene/${encodeURIComponent(r.symbol || r.ddb)}"><span>${escapeHtml(r.symbol)}</span><small>${escapeHtml(r.name || r.ddb)}</small></a>`).join("")}</div>
@@ -13934,7 +14013,7 @@ form.addEventListener("submit", async (event) => {
   // AX2-214 gene id — resolve through the orthogroups (server) and open the AX4
   // gene. One hit navigates straight there; several (a paralog family) open the
   // suggestion list so the user picks.
-  if (looksLikeAX2(query)) {
+  if (looksLikeAltGeneId(query)) {
     try {
       const data = await (await fetch(`/api/search?q=${encodeURIComponent(query)}&limit=10`)).json();
       const hits = (data.results || []).filter((r) => r.via && /^DDB_G\d+$/.test(r.ddb || ""));
@@ -15000,8 +15079,8 @@ function hydrateFromRoute() {
   // loading (initial hydration can run before the catalog fetch resolves).
   // /gene/<AX2-214 id> (a link or pasted URL): resolve to the AX4 ortholog. One
   // gene redirects to its page; a paralog family goes to the search listing.
-  if (isGeneRoute && looksLikeAX2(decodeURIComponent(pathParts[1] || ""))) {
-    const a2 = normalizeAX2(decodeURIComponent(pathParts[1] || ""));
+  if (isGeneRoute && looksLikeAltGeneId(decodeURIComponent(pathParts[1] || ""))) {
+    const a2 = normalizeAltGeneId(decodeURIComponent(pathParts[1] || ""));
     (async () => {
       let hits = [];
       try {
@@ -15612,7 +15691,7 @@ function cmdkRender(query) {
   cmdkPaintList(query);
   // An AX2-214 gene id has no local record; resolve it to the AX4 ortholog(s)
   // through /api/search and show those, so the palette works from any page.
-  if (looksLikeAX2(query)) cmdkAugmentAX2(query);
+  if (looksLikeAltGeneId(query)) cmdkAugmentAX2(query);
 }
 
 async function cmdkAugmentAX2(query) {
@@ -15624,7 +15703,7 @@ async function cmdkAugmentAX2(query) {
     if (!hits.length) return;
     cmdk.items = hits.map((r) => ({
       kind: "Gene", label: r.symbol,
-      sub: `${r.name ? r.name + " · " : ""}AX2-214 ${r.via.id}`,
+      sub: `${r.name ? r.name + " · " : ""}${r.via.source === "AX2-214" ? "AX2-214" : "dictyBase feature ID"} ${r.via.id}`,
       href: `/gene/${encodeURIComponent(r.symbol || r.ddb)}`,
     }));
     cmdk.active = 0;

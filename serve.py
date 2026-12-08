@@ -1709,6 +1709,8 @@ def api_gene_rows():
 
 
 norm_ax2 = enrichment.norm_ax2     # any AX2 spelling -> canonical DD_AX2_00005286
+norm_ddb0 = enrichment.norm_ddb0   # DDB0185015 or STRING's 44689.DDB0185015 -> DDB0185015
+DDB0_SOURCE = "dictyBase feature ID"
 
 
 def ax2_index():
@@ -1739,6 +1741,10 @@ def resolve_gene(token):
     hit = sym.get(token.lower())
     if hit:
         return hit
+    d0 = norm_ddb0(token)
+    if d0:                              # dictyBase feature id -> its gene (one each)
+        ddb = enrichment.ddb0_reverse().get(d0)
+        return ddb if ddb in rows else None
     a2 = norm_ax2(token)
     if a2:                              # AX2-214 id -> AX4 gene, single-copy only
         ddbs = ax2_index().get(a2, [])
@@ -2146,6 +2152,15 @@ def resolve_ids(tokens):
             ddb = rev["uniprot"][tu]
         elif t.isdigit() and t in rev["ncbi"]:
             ddb = rev["ncbi"][t]
+        elif norm_ddb0(t):
+            d = enrichment.ddb0_reverse().get(norm_ddb0(t))
+            if d in rows:
+                r = rows[d]
+                out.append({"input": t, "found": True, "ddb": d, "symbol": r["symbol"],
+                            "name": r["name"], "uniprot": _uniprot_for(d),
+                            "ncbiGene": r["ncbiGene"], "location": r["location"],
+                            "via": DDB0_SOURCE})
+                continue
         elif norm_ax2(t):
             # AX2-214 id -> AX4 ortholog(s). Orthogroup-level, so emit a row per
             # AX4 paralog (single-copy ids give exactly one), tagged via AX2-214.
@@ -2165,6 +2180,12 @@ def resolve_ids(tokens):
                         "ncbiGene": r["ncbiGene"], "location": r["location"]})
         else:
             out.append({"input": t, "found": False})
+    # Every found row also gets the gene's current dictyBase feature id, so the
+    # converter goes both ways (gene -> DDB0 as well as DDB0 -> gene).
+    ddb0 = _load_json("ddb0_ids.json")
+    for r in out:
+        if r.get("found"):
+            r["ddb0"] = (ddb0.get(r["ddb"]) or {}).get("current", "")
     return out
 
 
@@ -6882,6 +6903,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # AX2-214 gene ids resolve to their AX4 ortholog(s) so AX2-mapped RNA-seq
         # hits are searchable without a manual conversion (orthogroup-level link,
         # Holland*, Ahmed* et al. 2025). Only scanned for an AX2-looking query.
+        d0 = norm_ddb0(term)            # a dictyBase feature id: its one gene
+        d0g = enrichment.ddb0_reverse().get(d0) if d0 else None
+        if d0g in rows and d0g not in seen:
+            seen.add(d0g)
+            g = rows[d0g]
+            matches.append((-1, g["symbol"], {"ddb": d0g, "symbol": g["symbol"], "name": g["name"],
+                           "ncbiGene": g["ncbiGene"], "via": {"source": DDB0_SOURCE, "id": d0}}))
         a2c = norm_ax2(term)
         if a2c:                          # a full id in any spelling: exact lookup
             cands = [(a2c, ax2_index().get(a2c, []))]

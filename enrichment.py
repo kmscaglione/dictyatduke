@@ -18,6 +18,9 @@ ASSETS = ROOT / "assets"
 
 _DDB_RE = re.compile(r"^DDB_G\d+$", re.I)
 _AX2_LOOSE = re.compile(r"^DD[\s_-]*AX2[\s_-]*(\d{1,8})$", re.I)
+# dictyBase feature ids (DDB0185015). STRING writes them with the D. discoideum
+# taxon prefix (44689.DDB0185015), so that form is accepted too.
+_DDB0_LOOSE = re.compile(r"^(?:44689\.)?(DDB0\d{6})$", re.I)
 
 
 def norm_ax2(token):
@@ -26,6 +29,37 @@ def norm_ax2(token):
     without the zero padding. None if the token isn't an AX2 id."""
     m = _AX2_LOOSE.match(str(token or "").strip())
     return f"DD_AX2_{int(m.group(1)):08d}" if m else None
+
+def norm_ddb0(token):
+    """Canonical dictyBase feature id (DDB0185015) for a pasted one, bare or in
+    STRING's 44689.DDB0185015 form, any case. None if the token isn't one."""
+    m = _DDB0_LOOSE.match(str(token or "").strip())
+    return m.group(1).upper() if m else None
+
+
+_ddb0_cache = {}
+
+
+def ddb0_reverse():
+    """DDB0 feature id (current and historical) -> DDB_G gene. Each id belongs
+    to exactly one gene in ddb0_ids.json (checked by check_data.py)."""
+    if "rev" not in _ddb0_cache:            # its own cache: _load() treats any _state as loaded
+        rev = {}
+        try:
+            for ddb, rec in json.loads((ASSETS / "ddb0_ids.json").read_text()).items():
+                for i in (rec or {}).get("ids") or []:
+                    rev.setdefault(str(i).upper(), ddb)
+        except (OSError, ValueError):
+            pass
+        _ddb0_cache["rev"] = rev
+    return _ddb0_cache["rev"]
+
+
+def _norm_token(t):
+    """The lookup key for a non-DDB_G token: an AX2-214 id or a DDB0 feature id
+    in canonical form, otherwise the token itself, lowercased."""
+    return (norm_ax2(t) or norm_ddb0(t) or t).lower()
+
 
 # lazily-built indices
 _state = {}
@@ -61,6 +95,16 @@ def _load():
                 (ddb,) = ddbs
                 if ddb in all_ddb:
                     sym2ddb.setdefault(a2, ddb)
+    except Exception:
+        pass
+
+    # dictyBase feature ids (DDB0...), used for proteins by STRING and many
+    # proteomics tables. One gene each, so they map straight through.
+    try:
+        for ddb, rec in json.loads((ASSETS / "ddb0_ids.json").read_text()).items():
+            if ddb in all_ddb:
+                for i in (rec or {}).get("ids") or []:
+                    sym2ddb.setdefault(str(i).lower(), ddb)
     except Exception:
         pass
 
@@ -120,7 +164,7 @@ def resolve_genes(tokens):
             else:
                 unmatched.append(tok)
         else:
-            ddb = st["sym2ddb"].get((norm_ax2(t) or t).lower())
+            ddb = st["sym2ddb"].get(_norm_token(t))
             if ddb:
                 matched.add(ddb)
             else:
@@ -183,7 +227,7 @@ def resolve_background(tokens):
         t = str(tok).strip()
         if not t:
             continue
-        ddb = upper.get(t.upper()) if _DDB_RE.match(t) else st["sym2ddb"].get((norm_ax2(t) or t).lower())
+        ddb = upper.get(t.upper()) if _DDB_RE.match(t) else st["sym2ddb"].get(_norm_token(t))
         if ddb:
             matched.add(ddb)
         else:

@@ -26,10 +26,12 @@ permissions:
   contents: write
 
 env:
-  # Disease names from OMIM (via HPO) carry redistribution terms; the automated
-  # public refresh keeps only the openly-licensed Orphanet subset. Set to 0 in a
-  # manual/internal run if you want the richer OMIM-inclusive set.
-  ORPHA_ONLY: "1"
+  # The site includes OMIM disease associations (via HPO) as well as Orphanet:
+  # decided 2026-07-21 (aa3399b), re-confirmed 2026-12-08 after the Dec 3 run of
+  # this job stripped them. OMIM-derived entries carry OMIM's redistribution
+  # terms (see the licensing note in scripts/build_ortholog_disease.py). Set to
+  # "1" only if that decision is reversed; it halves the disease links.
+  ORPHA_ONLY: "0"
 
 jobs:
   refresh:
@@ -50,14 +52,23 @@ jobs:
       - name: Top up InterPro domain cache
         run: python3 scripts/build_domains.py --limit "${{ github.event.inputs.domain_limit || '1500' }}"
 
+      - name: Rebuild the gene finder's facets from the new data
+        run: python3 scripts/build_gene_facets.py
+
       - name: Validate regenerated assets
         run: python3 -m unittest discover -s tests
+
+      # The data self-checks catch what the unit tests do not, such as a facet
+      # table out of step with its source or a collapse in disease-linked genes.
+      # A refresh that fails them is not committed.
+      - name: Data self-checks
+        run: python3 scripts/check_data.py
 
       - name: Commit if changed
         run: |
           git config user.name "data-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add assets/uniprot_map.json assets/ortholog_disease.json assets/domains.json
+          git add assets/uniprot_map.json assets/ortholog_disease.json assets/domains.json assets/gene_facets.json
           if git diff --cached --quiet; then
             echo "No external-data changes this cycle."
           else

@@ -1197,6 +1197,15 @@ function alphaFoldUrl(gene) {
   return `https://alphafold.ebi.ac.uk/search/text/${encodeURIComponent(gene.symbol)}`;
 }
 
+// dictyExpress (Baylor / Univ. of Ljubljana): every bulk RNA-seq time course
+// plus single-cell expression, opened with this gene selected. Its old
+// dictyexpress.research.bcm.edu host no longer resolves; app.dictyexpress.org
+// is current, and its ?genes= parameter takes DDB_G ids.
+function dictyExpressUrl(gene) {
+  const ddb = geneDdb(gene);
+  return ddb ? `https://app.dictyexpress.org/bcm/?genes=${encodeURIComponent(ddb)}` : "";
+}
+
 function sourceLinks(gene) {
   return [
     ["PubMed", `Search ${gene.symbol} papers`, pubMedSearchUrl(gene)],
@@ -1206,7 +1215,8 @@ function sourceLinks(gene) {
     ["InterPro", gene.uniprot ? "Domains & families" : "", `https://www.ebi.ac.uk/interpro/protein/UniProt/${gene.uniprot}/`],
     ["PDB (RCSB)", gene.uniprot ? "Experimental structures" : "", `https://www.rcsb.org/uniprot/${gene.uniprot}`],
     ["VEuPathDB", `AmoebaDB:${gene.veupath}`, `https://www.veupathdb.org/gene/AmoebaDB:${gene.veupath}`],
-    ["STRING", `${gene.symbol} interactions`, `https://string-db.org/cgi/network?species_text=Dictyostelium+discoideum&identifiers=${encodeURIComponent(gene.symbol)}`]
+    ["STRING", `${gene.symbol} interactions`, `https://string-db.org/cgi/network?species_text=Dictyostelium+discoideum&identifiers=${encodeURIComponent(gene.symbol)}`],
+    ["dictyExpress", dictyExpressUrl(gene) ? "Expression incl. single-cell" : "", dictyExpressUrl(gene)]
   ].filter(([, detail]) => detail);
 }
 
@@ -8748,6 +8758,7 @@ function renderTab(gene, tab) {
           </div>
           <p id="rnaseq-dup-note" style="font-size:0.72rem;color:var(--amber,#8a5b16);margin:6px 0 0" hidden></p>
           <a class="text-link" href="https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE61914" target="_blank" rel="noopener" style="font-size:0.8125rem;margin-top:6px;display:block">Source data: Rosengarten et al. 2015, GEO GSE61914 →</a>
+          ${dictyExpressUrl(gene) ? `<a class="text-link" href="${escapeHtml(dictyExpressUrl(gene))}" target="_blank" rel="noopener" style="font-size:0.8125rem;margin-top:4px;display:block">All time courses and single-cell expression in dictyExpress →</a>` : ""}
         </section>
         <section class="data-block" data-coexpression hidden></section>
         <section class="data-block" data-kegg hidden></section>

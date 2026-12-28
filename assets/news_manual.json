@@ -2,6 +2,13 @@
   "_comment": "Hand-curated news entries. scripts/build_news.py merges these with entries derived from `News:` commit trailers and writes assets/news.json (the file the front page reads). Edit here for posts that don't map to a single commit; otherwise just add a `News:` trailer to the feature commit. Newest first. tag: new|update|data|community.",
   "items": [
     {
+      "date": "2026-12-28",
+      "tag": "update",
+      "title": "Stock Center ordering is temporarily unavailable",
+      "body": "The Dicty Stock Center's ordering system is currently down. Until it is restored, strain and plasmid orders cannot be placed through dictyBase, and stock availability will not load. You can still browse the catalog, and the rest of dictyBase is working normally. We will post an update when ordering is back.",
+      "link": "/stock-center"
+    },
+    {
       "date": "2026-12-17",
       "tag": "update",
       "title": "Every gene page now links to dictyExpress",

@@ -15339,7 +15339,12 @@ function renderMeetingBanner() {
   const regional = (data.regionalMeetings || []).filter((c) => c.upcoming)
     .map((c) => ({ ...c, bannerLabel: c.bannerLabel || "Regional meeting", external: true }));
   const key = (m) => m.startDate || String(m.year || "9999");
-  const all = intl.concat(regional).sort((a, b) => (key(a) < key(b) ? -1 : 1)); // soonest first
+  // A meeting drops off the banner the day after it ends, even if nobody has
+  // flipped its `upcoming` flag yet (local date, YYYY-MM-DD string compare).
+  const now = new Date();
+  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+  const notOver = (m) => !m.endDate || m.endDate >= today;
+  const all = intl.concat(regional).filter(notOver).sort((a, b) => (key(a) < key(b) ? -1 : 1)); // soonest first
   if (!all.length) { box.hidden = true; box.dataset.has = ""; box.innerHTML = ""; return; }
   box.innerHTML = all.map((m) => {
     const bits = [m.name || (m.year ? m.year + " meeting" : ""), m.location, m.dates].filter(Boolean).join(" · ");

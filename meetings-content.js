@@ -13,20 +13,22 @@ window.meetingsContent = {
       link: "https://sites.google.com/sheffield.ac.uk/uk-dicty-2026/home",
       bannerLabel: "UK and friends meeting",
       startDate: "2026-12-16",
-      upcoming: true
+      endDate: "2026-12-17",
+      upcoming: false
     }
   ],
   conferences: [
     {
       year: 2027,
-      name: "2027 Annual International Dictyostelium Conference",
-      location: "Canada",
-      dates: "August 2027",
+      name: "Dicty 2027, Annual International Dictyostelium Conference",
+      location: "Ottawa, Canada",
+      dates: "August 8 to 12, 2027",
       organizers: ["Rob Huber", "Yulia Artemenko"],
-      links: [],
+      links: [{ label: "Conference website", url: "https://dicty2027.weebly.com/" }],
       upcoming: true,
       bannerLabel: "Next international meeting",
-      startDate: "2027-08-01"
+      startDate: "2027-08-08",
+      endDate: "2027-08-12"
     },
     {
       year: 2025,

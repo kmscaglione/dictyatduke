@@ -35,10 +35,10 @@ def check(name, cond, detail=""):
         print(f"  FAIL {name}{'  — ' + detail if detail else ''}")
 
 
-def get(path):
+def get(path, timeout=20):
     """Return (status, body_text). Never raises for HTTP errors."""
     try:
-        with urllib.request.urlopen(BASE + path, timeout=20) as r:
+        with urllib.request.urlopen(BASE + path, timeout=timeout) as r:
             return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, ""
@@ -46,8 +46,8 @@ def get(path):
         return 0, str(e)
 
 
-def get_json(path):
-    st, body = get(path)
+def get_json(path, timeout=20):
+    st, body = get(path, timeout)
     try:
         return st, json.loads(body)
     except ValueError:
@@ -167,7 +167,9 @@ def main():
 
     # Stock Center: live status relayed from the DSC order system, and the order
     # relay. Orders here ALWAYS force dryRun, so this can never place a real one.
-    st, ss = get_json("/api/stock-status?ids=DBS0350956,DBP0000502")
+    # The server gives up on the DSC after 20 s and answers 502; wait longer
+    # than that, or a DSC outage reads as a timeout here and fails the deploy.
+    st, ss = get_json("/api/stock-status?ids=DBS0350956,DBP0000502", timeout=45)
     sv = (ss or {}).get("status", {}) if isinstance(ss, dict) else {}
     check("GET /api/stock-status returns a live flag per id (or 502 if the DSC is down)",
           (st == 200 and set(sv) == {"DBS0350956", "DBP0000502"}

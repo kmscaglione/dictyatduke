@@ -14974,7 +14974,7 @@ function renderPaperSessionForm(el, token, s) {
               ? "Below are the entries <strong>you submitted</strong>, with any curator comments attached to them."
               : s.drafted_from === "full_text"
                 ? "Below are annotations we drafted automatically by reading the <strong>full text of your paper</strong>, so some may be wrong or incomplete."
-                : "Below are annotations we drafted automatically from your <strong>abstract only</strong>, since we could not obtain the full text, so they are likely to be incomplete."}</li>
+                : "We could not obtain the full text of your paper, so we have not drafted annotations for it: we curate only from the full text, never from an abstract. Please add the key findings in the <em>Notes</em> box below and a curator will follow up with you."}</li>
         <li><strong>Nothing is ticked to begin with.</strong> Tick <strong>confirm</strong> only on the entries you have checked and agree with, and edit anything inaccurate. Whatever you leave unticked is simply dropped.</li>
         <li>For each entry you confirm, say <strong>where the paper shows it</strong> in the small box, for example <em>Fig 3B</em>. If you would rather not, tick <strong>not sure</strong> and a curator will take it from there.</li>
         <li>Add anything important we missed in the <em>Notes</em> box at the bottom.</li>

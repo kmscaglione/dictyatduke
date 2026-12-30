@@ -2942,7 +2942,7 @@ def extract_gene_mentions(text):
 # Instant auto-draft source. "gemini" (default) = quick abstract draft on the
 # free tier the moment a paper is queued. "off"/"claude" = no instant draft; all
 # AI curation (abstract or whole paper) comes from Claude Code via export/import.
-PAPER_AUTODRAFT = os.environ.get("PAPER_AUTODRAFT", "gemini").strip().lower()
+PAPER_AUTODRAFT = os.environ.get("PAPER_AUTODRAFT", "off").strip().lower()
 _CLAUDE_CODE_NOTE = ("Curate this paper in Claude Code: use Export batch, curate, "
                      "then Import results. Fetch full text first for a whole-paper draft.")
 
@@ -3338,6 +3338,11 @@ def redraft_paper(pmid, email_only=False):
         _atomic_write_json(PAPER_DRAFTS_PATH, store)
         return {"ok": True, "pmid": pmid, "email_only": True,
                 "gene_summaries": len((d.get("ai") or {}).get("gene_summaries", []))}
+    # Curation is drafted from the full text only. Without an attached copy a
+    # redraft would fall back to the abstract, so refuse instead.
+    if not (d.get("fulltext") or {}).get("chars"):
+        return {"error": "No full text is attached. Curation is drafted from the full text only: "
+                         "use Fetch full text or Upload a copy first. Nothing was changed."}
     metas = fetch_pubmed_meta([pmid])
     p = metas[0] if metas else {"pmid": pmid, "title": d.get("title", ""),
                                 "journal": d.get("journal", ""), "url": d.get("url", "")}
@@ -4045,9 +4050,12 @@ def _paper_public_view(d):
                   "phenotypes": ai.get("phenotypes") or [], "interactions": ai.get("interactions") or []}
     # Was the draft written from the whole paper, or only the abstract? The
     # author is being asked to check it, so they should know what it was based on.
-    ft_chars = (d.get("fulltext") or {}).get("chars") or 0
-    whole_paper = bool(ft_chars) and (d.get("curated_source") == "claude-code"
-                                      or "whole paper" in str(ai.get("model", "")).lower())
+    # The draft records how it was made; a stored full-text character count is
+    # corroborating, not required. Whole-paper drafts imported from Claude Code
+    # do not always carry one, and gating on it told authors we had worked from
+    # their abstract when we had read the paper.
+    whole_paper = (d.get("curated_source") == "claude-code"
+                   or "whole paper" in str(ai.get("model", "")).lower())
     return {
         "pmid": d.get("pmid"), "title": d.get("title"), "journal": d.get("journal"),
         "pubdate": d.get("pubdate"), "url": d.get("url"), "status": d.get("status"),

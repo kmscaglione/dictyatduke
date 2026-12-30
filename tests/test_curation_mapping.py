@@ -75,9 +75,14 @@ class DraftStoreTest(unittest.TestCase):
         serve.PAPER_DRAFTS_PATH = pathlib.Path(self.tmp.name) / "drafts.json"
         serve.PAPER_DRAFTS_PATH.write_text(json.dumps({"drafts": [
             {"pmid": "123", "token": "tok", "title": "t", "status": "sent", "genes": []}]}))
+        # Curation is done from full text only, so the test paper has one.
+        self.real_ft = serve.FULLTEXT_DIR
+        serve.FULLTEXT_DIR = pathlib.Path(self.tmp.name) / "fulltext"
+        serve.store_full_text("123", {"source": "test", "chars": 600, "text": "FULL PAPER TEXT " * 40, "url": ""})
 
     def tearDown(self):
         serve.PAPER_DRAFTS_PATH = self.real_path
+        serve.FULLTEXT_DIR = self.real_ft
         self.tmp.cleanup()
 
     def draft(self):
@@ -288,3 +293,89 @@ class BackupScriptTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FullTextOnlyTest(DraftStoreTest):
+    """Curation is done from the whole manuscript, never the abstract."""
+
+    def setUp(self):
+        super().setUp()
+        self.saved = {k: getattr(serve, k) for k in (
+            "fetch_pubmed_meta", "fetch_pubmed_full", "fetch_full_text", "_analyze_generate",
+            "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "PAPER_AUTODRAFT", "_analyze_record_tokens")}
+        serve.fetch_pubmed_meta, serve.fetch_pubmed_full = (lambda ids: []), (lambda ids: {})
+        serve.ANTHROPIC_API_KEY, serve.GEMINI_API_KEY, serve.PAPER_AUTODRAFT = "", "k", "gemini"
+        serve._analyze_record_tokens = lambda n: None
+        self.prompts = []
+        def gen(q, ctx):
+            self.prompts.append(q)
+            return json.dumps({"summary": "drafted", "phenotypes": []}), 1
+        serve._analyze_generate = gen
+        # A second paper with no full text anywhere.
+        store = serve._load_paper_drafts()
+        store["drafts"].append({"pmid": "456", "token": "tok2", "title": "u", "status": "new",
+                                "genes": [], "abstract": "ABSTRACT ONLY",
+                                "ai": {"ok": True, "summary": "old abstract draft"}})
+        serve._atomic_write_json(serve.PAPER_DRAFTS_PATH, store)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(serve, k, v)
+        super().tearDown()
+
+    def d(self, pmid):
+        return next(x for x in serve._load_paper_drafts()["drafts"] if x["pmid"] == pmid)
+
+    def no_copy_anywhere(self):
+        serve.fetch_full_text = lambda pmid, doi=None: {"source": "none", "chars": 0, "text": "", "url": ""}
+
+    def test_no_full_text_means_no_ai_call(self):
+        r = serve._curation_ai_draft({"pmid": "456", "abstract": "ABSTRACT ONLY"}, [], full_text="")
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["needs_fulltext"])
+        self.assertEqual(self.prompts, [])
+
+    def test_draft_uses_the_full_text_not_the_abstract(self):
+        r = serve._curation_ai_draft({"pmid": "123", "abstract": "ABSTRACT ONLY"}, [])
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["drafted_from"], "full_text")
+        self.assertIn("FULL PAPER TEXT", self.prompts[0])
+        self.assertNotIn("ABSTRACT ONLY", self.prompts[0])
+
+    def test_redraft_without_full_text_changes_nothing_but_the_fetch_record(self):
+        self.no_copy_anywhere()
+        before = self.d("456")
+        r = serve.redraft_paper("456")
+        self.assertTrue(r.get("needs_fulltext"))
+        self.assertIn("Upload a copy", r["error"])
+        after = self.d("456")
+        self.assertEqual(after["ai"], before["ai"])
+        self.assertEqual(after["fulltext"]["chars"], 0)          # shows the curator the fetch found nothing
+        self.assertEqual(self.prompts, [])
+
+    def test_redraft_fetches_the_full_text_first(self):
+        serve.fetch_full_text = lambda pmid, doi=None: {"source": "PMC Open Access", "chars": 900,
+                                                        "text": "FETCHED MANUSCRIPT " * 50, "url": "u"}
+        self.assertTrue(serve.redraft_paper("456").get("ok"))
+        d = self.d("456")
+        self.assertEqual(d["ai"]["drafted_from"], "full_text")
+        self.assertEqual(d["ai_history"][-1]["summary"], "old abstract draft")
+        self.assertEqual(d["fulltext"]["source"], "PMC Open Access")
+        self.assertIn("FETCHED MANUSCRIPT", self.prompts[0])
+        self.assertTrue(serve.load_full_text("456")["text"].startswith("FETCHED"))
+
+    def test_new_draft_without_full_text_waits_for_one(self):
+        self.no_copy_anywhere()
+        d = serve._build_draft({"pmid": "789", "title": "t", "abstract": "ABSTRACT ONLY"})
+        self.assertTrue(d["ai"]["needs_fulltext"])
+        self.assertEqual(d["fulltext"]["chars"], 0)
+        self.assertEqual(self.prompts, [])
+
+    def test_batch_export_and_import_are_full_text_only(self):
+        b = serve.paper_export_bundle()
+        self.assertEqual([p["pmid"] for p in b["papers"]], ["123"])
+        self.assertEqual(b["skipped_no_full_text"], ["456"])
+        r = serve.import_curation_results([{"pmid": "456", "summary": "from an abstract"},
+                                           {"pmid": "123", "summary": "from the paper"}])
+        self.assertEqual((r["imported"], r["skipped_no_full_text"]), (1, ["456"]))
+        self.assertEqual(self.d("456")["ai"]["summary"], "old abstract draft")

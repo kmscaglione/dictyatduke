@@ -2866,8 +2866,8 @@ def geneset_report(tokens):
 
 # --- AI-seeded paper curation (curator-only pipeline) -----------------------
 # Phase 1 of author-driven curation: pull recent Dictyostelium papers, draft
-# curation from the abstract (gene mentions + optional AI GO/phenotype/interaction
-# suggestions), and prepare an invitation to the corresponding author to review
+# curation from each paper's FULL TEXT (gene mentions + optional AI GO/phenotype/
+# interaction suggestions; never from the abstract), and prepare an invitation to the corresponding author to review
 # and submit. NOTHING is emailed automatically: the pipeline builds drafts and a
 # ready-to-send invitation into a curator review queue; a human approves the send.
 def fetch_pubmed_full(pmids):
@@ -3066,12 +3066,38 @@ def _normalize_go(items):
     return out[:40]
 
 
+NO_FULLTEXT_NOTE = ("Not drafted: no full text for this paper yet. Curation is done from the "
+                    "whole manuscript, never the abstract. Upload a copy (or fetch it), then "
+                    "click Redraft curation.")
+
+
+def _ensure_full_text(pmid, doi=None):
+    """The paper's stored full text, fetching it first if there is none.
+    Returns (text, meta). meta is the draft's `fulltext` record when a fetch was
+    tried, else None. Slow when it fetches: callers must not hold a loaded copy
+    of the draft queue across this call."""
+    have = load_full_text(pmid)
+    if (have.get("text") or "").strip():
+        return have["text"], None
+    try:
+        res = fetch_full_text(pmid, doi)
+    except Exception:
+        res = {"source": "none", "chars": 0, "text": "", "url": ""}
+    if res.get("chars"):
+        store_full_text(pmid, res)
+    meta = {"source": res.get("source", "none"), "chars": res.get("chars", 0),
+            "url": res.get("url", ""), "fetched_at": datetime.datetime.utcnow().isoformat() + "Z"}
+    return res.get("text") or "", meta
+
+
 def _curation_ai_draft(paper, genes, full_text=None):
     """Well-supported GO/phenotype/interaction suggestions from a paper, as
-    structured JSON. Prefers the curator's Anthropic account (ANTHROPIC_API_KEY)
-    and the paper's full text when available, falling back to Gemini on the
-    abstract. Human-in-the-loop only: draft suggestions a curator/author approves,
-    never auto-published. Returns {ok:False, note} when no AI backend is on."""
+    structured JSON. Prefers the curator's Anthropic account (ANTHROPIC_API_KEY),
+    else Gemini. Drafts ONLY from the paper's full text: curation is done off the
+    whole manuscript, never the abstract. With no full text it returns
+    {ok:False, needs_fulltext:True} and makes no AI call. Human-in-the-loop only:
+    draft suggestions a curator/author approves, never auto-published. Returns
+    {ok:False, note} when no AI backend is on."""
     use_anthropic = bool(ANTHROPIC_API_KEY)
     use_gemini = (not use_anthropic and GEMINI_API_KEY
                   and PAPER_AUTODRAFT not in ("off", "none", "claude", "claude-code"))
@@ -3079,15 +3105,16 @@ def _curation_ai_draft(paper, genes, full_text=None):
         if PAPER_AUTODRAFT in ("off", "none", "claude", "claude-code"):
             return {"ok": False, "note": _CLAUDE_CODE_NOTE}
         return {"ok": False, "note": "AI drafting is off on this server (no API key)."}
-    # Use the whole paper when we already have it; otherwise the abstract.
     if full_text is None:
         try:
             full_text = (load_full_text(paper.get("pmid", "")).get("text") or "")
         except Exception:
             full_text = ""
-    whole = bool((full_text or "").strip())
-    src_label = "Full text" if whole else "Abstract"
-    body_text = (full_text or "")[:120000] if whole else (paper.get("abstract", "") or "")[:6000]
+    if not (full_text or "").strip():
+        return {"ok": False, "needs_fulltext": True, "note": NO_FULLTEXT_NOTE}
+    whole = True
+    src_label = "Full text"
+    body_text = full_text[:120000]
     gene_list = ", ".join(f"{g['symbol']} ({g['ddb']})" for g in genes) or "none detected"
     _load_pheno_ontology()
     instructions = (
@@ -3212,15 +3239,19 @@ def _build_draft(p):
     genes = extract_gene_mentions(f"{p.get('title', '')} {p.get('abstract', '')}")
     token = secrets.token_urlsafe(12)
     session_url = f"/curate-paper?t={token}"
-    return {
+    text, ft_meta = _ensure_full_text(p["pmid"], p.get("doi"))
+    draft = {
         "pmid": p["pmid"], "title": p.get("title", ""), "journal": p.get("journal", ""),
         "pubdate": p.get("pubdate", ""), "url": p.get("url", ""), "doi": p.get("doi", ""),
         "corr_name": p.get("corr_name", ""), "corr_email": p.get("corr_email", ""),
         "abstract": (p.get("abstract", "") or "")[:4000], "genes": genes,
-        "ai": _curation_ai_draft(p, genes), "token": token, "session_url": session_url,
+        "ai": _curation_ai_draft(p, genes, text), "token": token, "session_url": session_url,
         "email_text": _invitation_email(p, genes, session_url), "status": "new",
         "created": datetime.datetime.utcnow().isoformat() + "Z",
     }
+    if ft_meta:
+        draft["fulltext"] = ft_meta
+    return draft
 
 
 def refresh_paper_drafts(limit=8):
@@ -3272,6 +3303,16 @@ def _set_ai_draft(d, new_ai):
     d.pop("curated_source", None)          # describes the old draft, not this one
 
 
+def _record_fulltext_meta(pmid, meta):
+    """Save a full-text fetch result on the draft, re-reading the queue first so
+    a slow fetch never writes back a stale copy over an author's submission."""
+    store = _load_paper_drafts()
+    d = next((x for x in store.get("drafts", []) if x.get("pmid") == pmid), None)
+    if d is not None:
+        d["fulltext"] = meta
+        _atomic_write_json(PAPER_DRAFTS_PATH, store)
+
+
 def redraft_paper(pmid, email_only=False):
     """Regenerate an existing draft in place. Keeps the same session token so an
     already-shared invitation link stays valid, preserves any author submission,
@@ -3303,8 +3344,17 @@ def redraft_paper(pmid, email_only=False):
     p = {**p, **fetch_pubmed_full([pmid]).get(pmid, {})}
     if not p.get("abstract"):
         p["abstract"] = d.get("abstract", "")
+    if not p.get("doi"):
+        p["doi"] = d.get("doi", "")
     fresh = _build_draft(p)              # regenerate genes/AI; DISCARD its new token
+    if fresh.get("fulltext"):            # a fetch was tried: record what it found
+        _record_fulltext_meta(pmid, fresh["fulltext"])
     if not (fresh.get("ai") or {}).get("ok"):
+        if (fresh.get("ai") or {}).get("needs_fulltext"):
+            return {"error": "No full text for this paper could be found, so it was not "
+                             "redrafted. Upload a copy of the paper, then click Redraft "
+                             "curation again. Nothing else was changed.",
+                    "needs_fulltext": True}
         note = (fresh.get("ai") or {}).get("note") or "The AI draft could not be generated."
         return {"error": f"{note} Nothing was changed."}
     # The AI call takes a while. Work on the queue as it is NOW, or an author who
@@ -3855,8 +3905,9 @@ def attach_full_text(pmid, data, filename="upload", source=""):
 # curation on (covered by their subscription), and imports back into the drafts.
 _CURATION_INSTRUCTIONS = (
     "You are curating Dictyostelium papers for dictyBase. For EACH paper in "
-    "`papers`, read `full_text` (fall back to `abstract` if full text is empty) "
-    "and extract curation. Write a JSON file with this exact shape:\n"
+    "`papers`, read `full_text` and extract curation. Curate ONLY from the full "
+    "text: the batch holds only papers that have one, and a result for a paper "
+    "without full text is not imported. Never curate from an abstract. Write a JSON file with this exact shape:\n"
     '{"results": [{"pmid": "...", "summary": "<=2 sentences on the paper", '
     '"gene_summaries": [{"gene": "symbol", "sentence": "one sentence, in the style '
     'of a dictyBase gene summary, stating what THIS paper shows the gene does or '
@@ -3898,13 +3949,14 @@ _CURATION_INSTRUCTIONS = (
 
 def paper_export_bundle():
     """A batch of drafts (with full text where fetched) for offline curation."""
-    papers = []
+    papers, no_fulltext = [], []
     for d in _load_paper_drafts().get("drafts", []):
         if d.get("status") == "dismissed":
             continue
-        ft = ""
-        if (d.get("fulltext") or {}).get("chars"):
-            ft = (load_full_text(d.get("pmid", "")).get("text") or "")
+        ft = (load_full_text(d.get("pmid", "")).get("text") or "")
+        if not ft.strip():               # curation is done from the whole paper only
+            no_fulltext.append(d.get("pmid"))
+            continue
         papers.append({
             "pmid": d.get("pmid"), "title": d.get("title"), "doi": d.get("doi", ""),
             "url": d.get("url"), "journal": d.get("journal", ""),
@@ -3923,7 +3975,7 @@ def paper_export_bundle():
                 "definition": (v or {}).get("definition", "")}
                for name, v in onto.items() if name and (v or {}).get("id")]
     return {"instructions": _CURATION_INSTRUCTIONS, "count": len(papers), "papers": papers,
-            "phenotype_ontology": ddpheno}
+            "skipped_no_full_text": no_fulltext, "phenotype_ontology": ddpheno}
 
 
 def import_curation_results(results):
@@ -3939,13 +3991,16 @@ def import_curation_results(results):
                  **({"negative": True} if it.get("negative") else {})}
                 for it in (arr or [])[:100] if isinstance(it, dict)]
 
-    n = 0
+    n, skipped = 0, []
     for r in results or []:
         if not isinstance(r, dict):
             continue
         pmid = re.sub(r"\D", "", str(r.get("pmid", "")))
         d = by_pmid.get(pmid)
         if not d:
+            continue
+        if not (load_full_text(pmid).get("text") or "").strip():
+            skipped.append(pmid)         # curation is done from the whole paper only
             continue
         _set_ai_draft(d, {
             "ok": True, "model": "Claude Code (whole paper)",
@@ -3958,7 +4013,7 @@ def import_curation_results(results):
         d["curated_source"] = "claude-code"
         n += 1
     _atomic_write_json(PAPER_DRAFTS_PATH, store)
-    return {"imported": n}
+    return {"imported": n, "skipped_no_full_text": skipped}
 
 
 def _clean_go(rows):
@@ -6396,9 +6451,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         stamp = datetime.datetime.utcnow().isoformat() + "Z"
         if res["chars"] > 0:
             store_full_text(pmid, res)
-        d["fulltext"] = {"source": res["source"], "chars": res["chars"],
-                         "url": res["url"], "fetched_at": stamp}
-        _atomic_write_json(PAPER_DRAFTS_PATH, store)
+        # The fetch is slow: save against the queue as it is now, not the copy
+        # loaded above, or an author's submission made meanwhile would be lost.
+        _record_fulltext_meta(pmid, {"source": res["source"], "chars": res["chars"],
+                                     "url": res["url"], "fetched_at": stamp})
         _log_curation("paper-draft", "fulltext", f"{pmid} {res['source']} {res['chars']}c", curator)
         self.send_json(200, {"ok": True, "pmid": pmid, "source": res["source"],
                              "chars": res["chars"], "url": res["url"],

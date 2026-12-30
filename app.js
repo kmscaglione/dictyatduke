@@ -3205,7 +3205,7 @@ async function refreshPaperDrafts() {
   const msg = document.getElementById("cur-papers-msg");
   const btn = document.getElementById("cur-papers-refresh");
   if (btn) { btn.disabled = true; }
-  if (msg) msg.textContent = "Fetching recent papers and drafting…";
+  if (msg) msg.textContent = "Fetching recent papers and their full text, then drafting. This can take a few minutes…";
   try {
     const r = await fetch("/api/curator/papers/refresh", {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${curatorToken}` },
@@ -3229,7 +3229,7 @@ async function draftPaperByPmid() {
   const pmid = ((inp && inp.value) || "").replace(/\D/g, "");
   if (!pmid) { if (inp) inp.focus(); return; }
   if (btn) btn.disabled = true;
-  if (msg) msg.textContent = "Fetching and drafting…";
+  if (msg) msg.textContent = "Fetching the paper and its full text, then drafting…";
   try {
     const r = await fetch("/api/curator/papers/draft-one", {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${curatorToken}` },
@@ -3256,11 +3256,11 @@ async function exportPaperBatch() {
     const r = await fetch("/api/curator/papers/export", { headers: { Authorization: `Bearer ${curatorToken}` } });
     if (!r.ok) throw new Error();
     const text = await r.text();
-    let n = 0, withFt = 0;
-    try { const j = JSON.parse(text); n = (j.papers || []).length; withFt = (j.papers || []).filter((p) => p.has_full_text).length; } catch { /* ignore */ }
+    let n = 0, skipped = 0;
+    try { const j = JSON.parse(text); n = (j.papers || []).length; skipped = (j.skipped_no_full_text || []).length; } catch { /* ignore */ }
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
     basketDownload(text, `dictybase-curation-batch-${stamp}.json`, "application/json");
-    if (msg) msg.textContent = `Exported ${n} paper${n === 1 ? "" : "s"} (${withFt} with full text). Open the file in Claude Code, curate per its instructions, then Import results.`;
+    if (msg) msg.textContent = `Exported ${n} paper${n === 1 ? "" : "s"} with full text${skipped ? `; left out ${skipped} without full text (upload a copy to include them)` : ""}. Open the file in Claude Code, curate per its instructions, then Import results.`;
   } catch { if (msg) msg.textContent = "Export failed."; }
 }
 
@@ -3278,7 +3278,9 @@ async function importPaperResults(fileInput) {
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "import failed");
-    if (msg) msg.textContent = `Imported curation for ${d.imported} paper${d.imported === 1 ? "" : "s"}.`;
+    const sk = (d.skipped_no_full_text || []).length;
+    if (msg) msg.textContent = `Imported curation for ${d.imported} paper${d.imported === 1 ? "" : "s"}.`
+      + (sk ? ` Skipped ${sk} with no full text on file (PMID ${d.skipped_no_full_text.join(", ")}).` : "");
     loadPaperDrafts();
   } catch (e) { if (msg) msg.textContent = (e && e.message) || "Import failed — check the JSON file."; }
 }
@@ -3439,7 +3441,9 @@ function paperDraftCard(d) {
   const aiBlock = (ai) => {
   let aiHtml;
   if (!ai.ok) {
-    aiHtml = `<p class="muted" style="font-size:12px;margin:4px 0">AI suggestions: ${esc(ai.note || "unavailable")}</p>`;
+    aiHtml = ai.needs_fulltext
+      ? `<p style="font-size:12px;margin:4px 0;color:#b45309"><strong>Needs full text.</strong> ${esc(ai.note || "")}</p>`
+      : `<p class="muted" style="font-size:12px;margin:4px 0">AI suggestions: ${esc(ai.note || "unavailable")}</p>`;
   } else {
     // Each item carries a verbatim supporting quote (well-supported drafting);
     // show it on hover so the curator can verify the grounding at a glance.
@@ -3549,7 +3553,7 @@ function paperDraftCard(d) {
       <div class="muted" style="font-size:12px;margin:3px 0">Corresponding: ${corr}</div>
       <div style="font-size:12.5px;margin:4px 0">Genes: ${geneChips}
         <button type="button" class="pd-refresh-email" data-pmid="${esc(d.pmid)}" title="Rebuild just the invitation email, leaving the curation alone" style="font-size:11px;margin-left:6px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">✉ Refresh email</button>
-        <button type="button" class="pd-redraft" data-pmid="${esc(d.pmid)}" data-imported="${(d.curated_source === "claude-code") ? 1 : 0}" title="Make a fresh AI draft, from the full text if it is attached, otherwise the abstract. The current draft is kept below as an earlier draft, and the author's submission and link are not changed." style="font-size:11px;margin-left:4px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">↻ Redraft from abstract</button>
+        <button type="button" class="pd-redraft" data-pmid="${esc(d.pmid)}" data-imported="${(d.curated_source === "claude-code") ? 1 : 0}" title="Make a fresh AI draft from the paper's full text. If none is attached it fetches an openly available copy first; if there is none, upload one. Never drafts from the abstract. The current draft is kept below as an earlier draft, and the author's submission and link are not changed." style="font-size:11px;margin-left:4px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">↻ Redraft curation</button>
         <button type="button" class="pd-fulltext" data-pmid="${esc(d.pmid)}" title="Fetch the paper's full text from an openly available copy (private; used to improve the draft)" style="font-size:11px;margin-left:4px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">📄 Fetch full text</button>
         <button type="button" class="pd-upload" data-pmid="${esc(d.pmid)}" title="Attach a copy you already have (PDF, HTML or plain text). Stored privately on this server, never published." style="font-size:11px;margin-left:4px;padding:1px 7px;border:1px solid #d7dee0;border-radius:4px;background:#fff;cursor:pointer">⬆ Upload a copy</button>
         <input type="file" class="pd-upload-file" accept=".pdf,.html,.htm,.xml,.txt" hidden></div>
@@ -3801,14 +3805,17 @@ async function loadPaperDrafts() {
         if (redraftBtn.dataset.imported === "1" &&
             !confirm("This paper holds imported whole-paper curation.\n\n"
               + "Redrafting makes a fresh AI draft in its place. The imported one is kept below it as an earlier draft.\n\nRedraft anyway?")) return;
-        const orig = redraftBtn.textContent; redraftBtn.disabled = true; redraftBtn.textContent = "Regenerating…";
+        const orig = redraftBtn.textContent; redraftBtn.disabled = true; redraftBtn.textContent = "Getting full text and redrafting…";
         try {
           const r = await fetch("/api/curator/papers/redraft", {
             method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${curatorToken}` },
             body: JSON.stringify({ pmid }),
           });
           const d2 = await r.json();
-          if (!r.ok) throw new Error(d2.error || "failed");
+          if (!r.ok) {
+            if (d2.needs_fulltext) loadPaperDrafts();   // show what the fetch found
+            throw new Error(d2.error || "failed");
+          }
           loadPaperDrafts();
         } catch (e) { redraftBtn.textContent = orig; redraftBtn.disabled = false; alert((e && e.message) || "Could not redraft. Nothing was changed."); }
       });
@@ -14990,7 +14997,7 @@ function renderPaperSessionForm(el, token, s) {
     ${section("Gene Ontology", goRows, "Each row should be an official Gene Ontology term. <strong>Click a term box and start typing to search the ontology</strong>; choosing a term fills in its GO id and its category for you. Rows still showing our own wording are marked, and you can leave those for a curator. Tick <strong>confirm</strong> only on the rows you agree with; anything left unticked is dropped.", "Gene Ontology terms describe a gene in three ways: its molecular Function (what the protein does, for example actin filament binding), the biological Process it takes part in (for example phagocytosis), or the cellular Component where it acts (for example cell cortex). Only a real GO term can be contributed to the Gene Ontology Consortium, which is why the box searches the ontology. A mutant's observable traits are not GO terms; those belong in Phenotypes.")}
     ${section("Phenotypes", phRows, "Observable traits of a mutant of this gene.", "What a mutant of this gene looks like or does differently, for example 'reduced growth', 'aggregation defect', or 'no fruiting bodies'.")}
     ${section("Interactions", inRows, "Physical or genetic interactions between two genes.", "Two genes or proteins that either physically bind each other (physical) or interact genetically, such as a double-mutant effect (genetic).")}
-    ${(gsRows || goRows || phRows || inRows) ? "" : `<p class="notice muted" style="font-size:13px">No draft annotations were generated from the abstract. Please add the key findings for your paper in the notes below.</p>`}
+    ${(gsRows || goRows || phRows || inRows) ? "" : `<p class="notice muted" style="font-size:13px">No draft annotations have been prepared for this paper yet. Please add the key findings for your paper in the notes below.</p>`}
     <h3 class="tools-group">Notes to the curator ${help("A private message to the curator: key findings, corrections, missing genes, answers to their questions, or context. Only curators see it. It is never shown on a gene page or published anywhere.")}<span class="muted" style="font-weight:400;font-size:12px"> (optional, private)</span></h3>
     <p class="muted" style="font-size:12px;margin:0 0 4px">🔒 This box is a private conversation between you and the curator. It is never published on a gene page.</p>
     <textarea id="ps-note" rows="4" style="width:100%;${FIELD};resize:vertical">${esc(s.note || "")}</textarea>

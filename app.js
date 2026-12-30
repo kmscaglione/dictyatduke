@@ -14903,8 +14903,8 @@ function renderPaperSessionForm(el, token, s) {
   };
   const gsRows = (s.gene_summaries || []).map((x) => `<div class="ps-gs"${orig([x.gene, x.sentence])} style="display:flex;gap:6px;align-items:flex-start;margin:5px 0;flex-wrap:wrap${rowTint(x)}">
       ${keep(x, "", ";margin-top:11px")}
-      <input class="g" value="${esc(x.gene || "")}" placeholder="gene" style="${FIELD};width:90px">
-      <textarea class="ss" rows="2" data-tip-value placeholder="what this paper shows the gene does" style="${FIELD};flex:1;min-width:230px;resize:vertical;line-height:1.5">${esc(x.sentence || "")}</textarea>
+      <input class="g" value="${esc(x.gene || "")}" placeholder="gene" style="${FIELD};width:76px">
+      <textarea class="ss" rows="3" data-tip-value placeholder="what this paper shows the gene does" style="${FIELD};flex:1;min-width:300px;resize:vertical;line-height:1.5;field-sizing:content">${esc(x.sentence || "")}</textarea>
       ${fig(x, ";margin-top:11px")}
       ${unsure(x, ";margin-top:11px")}
       ${decNote(x)}</div>`).join("");
@@ -14913,12 +14913,12 @@ function renderPaperSessionForm(el, token, s) {
   // reach the GAF export instead of dying as prose a curator must translate.
   const goRows = (s.go || []).map((x, i) => `<div class="ps-go" data-go-id="${esc(x.go_id || "")}"${orig([x.gene, x.term, x.aspect, x.go_id])} style="display:flex;gap:6px;align-items:center;margin:4px 0;flex-wrap:wrap${rowTint(x)}">
       ${keep(x)}
-      <input class="g" value="${esc(x.gene || "")}" placeholder="gene" style="${FIELD};width:90px">
-      <span style="position:relative;flex:1;min-width:148px">
+      <input class="g" value="${esc(x.gene || "")}" placeholder="gene" style="${FIELD};width:76px">
+      <span style="position:relative;flex:1;min-width:196px">
         <input class="t" value="${esc(x.term || "")}" data-tip-value autocomplete="off" role="combobox" aria-expanded="false" aria-controls="go-ac-${i}" placeholder="start typing, e.g. phagocytosis" style="${FIELD};width:100%">
         <div class="go-ac" id="go-ac-${i}" hidden style="position:absolute;z-index:60;left:0;right:0;top:100%;background:#fff;border:1px solid var(--line,#d7dee0);border-radius:8px;box-shadow:0 8px 20px rgba(15,23,42,.16);max-height:230px;overflow:auto"></div>
       </span>
-      <span class="go-id" style="font-size:11.5px;min-width:150px">${goIdCell(x.go_id)}</span>
+      <span class="go-id" style="font-size:11.5px;min-width:104px">${goIdCell(x.go_id)}</span>
       <select class="a" style="${FIELD}" aria-label="GO aspect">${aspOpt(x.aspect)}</select>
       ${fig(x)}
       ${unsure(x)}
@@ -14927,8 +14927,8 @@ function renderPaperSessionForm(el, token, s) {
   // so this is a wrapping textarea, and hovering shows the whole thing.
   const phRows = (s.phenotypes || []).map((x) => `<div class="ps-ph"${orig([x.gene, x.phenotype, !!x.negative])} style="display:flex;gap:6px;align-items:flex-start;margin:4px 0;flex-wrap:wrap${rowTint(x)}">
       ${keep(x, "", ";margin-top:11px")}
-      <input class="g" value="${esc(x.gene || "")}" placeholder="gene" style="${FIELD};width:90px">
-      <textarea class="p" rows="2" data-tip-value placeholder="phenotype" style="${FIELD};flex:1;min-width:200px;resize:vertical;line-height:1.5">${esc(x.phenotype || "")}</textarea>
+      <input class="g" value="${esc(x.gene || "")}" placeholder="gene" style="${FIELD};width:76px">
+      <textarea class="p" rows="3" data-tip-value placeholder="phenotype" style="${FIELD};flex:1;min-width:300px;resize:vertical;line-height:1.5;field-sizing:content">${esc(x.phenotype || "")}</textarea>
       <label data-tip="Tick this if the paper tested it and found NO change. Negative results are worth recording, so nobody repeats the experiment, but they are listed separately from the mutant's actual phenotypes." style="display:flex;gap:4px;align-items:center;margin-top:11px;font-size:11.5px;color:#6b7280;white-space:nowrap;cursor:help">
         <input type="checkbox" class="neg"${x.negative ? " checked" : ""}> no change</label>
       ${fig(x, ";margin-top:11px")}

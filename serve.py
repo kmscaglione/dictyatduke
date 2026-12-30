@@ -4054,8 +4054,14 @@ def _paper_public_view(d):
     # corroborating, not required. Whole-paper drafts imported from Claude Code
     # do not always carry one, and gating on it told authors we had worked from
     # their abstract when we had read the paper.
-    whole_paper = (d.get("curated_source") == "claude-code"
-                   or "whole paper" in str(ai.get("model", "")).lower())
+    recorded = ai.get("drafted_from")
+    if recorded in ("full_text", "abstract"):
+        whole_paper = recorded == "full_text"       # the draft says so itself
+    else:
+        # Claude Code imports predate the recorded field, so fall back to what
+        # the import says about its own source.
+        whole_paper = (d.get("curated_source") == "claude-code"
+                       or "whole paper" in str(ai.get("model", "")).lower())
     return {
         "pmid": d.get("pmid"), "title": d.get("title"), "journal": d.get("journal"),
         "pubdate": d.get("pubdate"), "url": d.get("url"), "status": d.get("status"),
